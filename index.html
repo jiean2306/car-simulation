@@ -12,7 +12,7 @@
   </script>
   <title>Zootopia Velocity — 3D Showroom &amp; Driving Simulator</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Cpath d='M12 38l7-12h26l7 12v10H12z' fill='%2338bdf8'/%3E%3Ccircle cx='20' cy='48' r='6' fill='%23f59e0b'/%3E%3Ccircle cx='44' cy='48' r='6' fill='%23f59e0b'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./css/style.css?v=5" />
+  <link rel="stylesheet" href="./css/style.css?v=15" />
 </head>
 <body>
   <div id="canvas-container"></div>
@@ -31,22 +31,37 @@
 
   <!-- 3D SPINNING PLATFORM SHOWROOM OVERLAY -->
   <div id="showroom-ui" class="hidden">
-    <!-- Top Brand Ribbon + Mode + Customize -->
+    <!-- Top Sleek Showroom Bar: Garage Browser Trigger + Tracks + Preset + Mode + Customize -->
     <div class="sr-top">
-      <div class="glass sr-brands-wrap">
-        <div class="brand-pills" id="brand-pills"></div>
+      <div class="glass sr-top-left">
+        <button id="btn-car-dropdown" class="btn sr-garage-btn" title="Open Full Garage Browser (F)">
+          <span class="sr-g-icon">▦</span>
+          <span class="sr-g-label">GARAGE</span>
+          <span class="sr-counter" id="sr-counter">1 / 82</span>
+          <span class="pi-badge pi-s" id="sr-top-pi">S 800</span>
+          <span class="sr-g-caret">▾</span>
+        </button>
+        <button id="sr-active-filter-chip" class="sr-filter-chip hidden" title="Clear active garage filter"></button>
       </div>
       <div class="glass sr-top-actions">
-        <button id="btn-car-dropdown" class="btn active car-dd-trigger" title="Browse & Pick Any Car">
-          <span>All Cars</span>
-          <span class="sr-counter" id="sr-counter">1 / 44</span>
-          <span>▾</span>
-        </button>
+        <div class="sr-modes" id="track-selector" title="Choose Track / Playstyle">
+          <button class="sr-mode active" data-track="highway">∞ Hwy</button>
+          <button class="sr-mode" data-track="monza">Monza</button>
+          <button class="sr-mode" data-track="suzuka">Suzuka</button>
+          <button class="sr-mode" data-track="spa">Spa</button>
+        </div>
+        <div class="sr-modes sr-preset-bar" id="sr-preset-bar" title="Driving Physics Preset">
+          <button class="sr-mode" data-preset="beginner" title="Beginner: ABS+TC+ESC+CSA Full">Beg</button>
+          <button class="sr-mode active" data-preset="sport" title="Sport (Default): Balanced Assists">Spt</button>
+          <button class="sr-mode" data-preset="pro" title="Pro: ABS Only">Pro</button>
+          <button class="sr-mode" data-preset="hardcore" title="Hardcore: Zero Assists">Sim</button>
+        </div>
         <div class="sr-modes" id="mode-selector">
           <button class="sr-mode active" data-mode="career">Career</button>
           <button class="sr-mode" data-mode="timeattack">Time</button>
           <button class="sr-mode" data-mode="freeride">Free</button>
         </div>
+        <button id="btn-sr-gfx" class="btn" title="Graphics Quality Preset">GFX: BAL</button>
         <button id="btn-sr-controller" class="btn ctrl-trigger-btn" title="Joystick &amp; Controller Settings">
           <span class="ctrl-dot" id="sr-ctrl-dot"></span>
           <span id="sr-ctrl-lbl">Joystick</span>
@@ -55,24 +70,74 @@
       </div>
     </div>
 
-    <!-- Searchable Car Model Picker Dropdown with SVG Model Icons -->
-    <div id="car-dropdown-panel" class="glass car-dd-panel hidden">
-      <div class="car-dd-header">
-        <input type="text" id="car-dd-search" class="car-dd-search" placeholder="Search 44 real 3D cars (Supra, M3, F40, GT500, Countach)..." autocomplete="off" />
-        <span id="car-dd-count" class="car-dd-count">44 cars</span>
+    <!-- Forza Horizon / GT7 Multi-Column Visual Garage Browser Overlay -->
+    <div id="garage-browser" class="glass garage-browser hidden" role="dialog" aria-modal="true" aria-label="Car Garage Browser">
+      <div class="gb-hdr">
+        <div class="gb-title-wrap">
+          <span class="gb-title">GARAGE</span>
+          <span id="car-dd-count" class="gb-count">82 cars</span>
+        </div>
+        <input type="text" id="car-dd-search" class="car-dd-search gb-search" placeholder="Search brand, model, engine, year, category..." autocomplete="off" />
+        <select id="gb-sort" class="gb-select" aria-label="Sort Cars">
+          <option value="pi_desc">Sort: Class / PI ↓</option>
+          <option value="pi_asc">Sort: Class / PI ↑</option>
+          <option value="hp_desc">Sort: HP ↓</option>
+          <option value="spd_desc">Sort: Top Speed ↓</option>
+          <option value="wt_asc">Sort: Weight ↑</option>
+          <option value="brand_asc">Sort: Brand A–Z</option>
+          <option value="fav_first">Sort: Favorites ★</option>
+        </select>
+        <button id="gb-fav-toggle" type="button" class="btn gb-fav-btn" title="Show Favorites Only">★ <span id="gb-fav-count">0</span></button>
+        <button id="gb-reset-filters" type="button" class="btn gb-reset-btn hidden" title="Clear All Filters">Reset</button>
+        <button id="btn-gb-close" type="button" class="btn" aria-label="Close Garage">✕</button>
       </div>
-      <div id="car-dd-list" class="car-dd-list"></div>
+
+      <div class="gb-cat-row" id="gb-cat-tabs" aria-label="Body Type Categories"></div>
+
+      <div class="gb-subfilters">
+        <div class="gb-pill-group" id="gb-pi-pills" aria-label="PI Class Filter"></div>
+        <div class="gb-pill-group" id="gb-drive-pills" aria-label="Drivetrain Filter">
+          <span class="gb-sf-lbl">DRIVE</span>
+          <button type="button" class="gb-sf-pill active" data-drive="All">All</button>
+          <button type="button" class="gb-sf-pill" data-drive="FWD">FWD</button>
+          <button type="button" class="gb-sf-pill" data-drive="RWD">RWD</button>
+          <button type="button" class="gb-sf-pill" data-drive="AWD">AWD</button>
+        </div>
+      </div>
+
+      <div class="gb-body">
+        <aside class="gb-brands" id="gb-brand-list" aria-label="Brands"></aside>
+        <div class="gb-grid" id="gb-grid"></div>
+      </div>
     </div>
 
     <!-- Left / Right Platform Turntable Arrows -->
     <button id="btn-prev-car" class="sr-arrow sr-arrow-l" title="Previous Car (←)">◀</button>
     <button id="btn-next-car" class="sr-arrow sr-arrow-r" title="Next Car (→)">▶</button>
 
+    <!-- Showroom 3D Model Loading Pill -->
+    <div id="sr-loading-pill" class="glass sr-loading-pill hidden" role="status" aria-live="polite">
+      <span class="sr-spinner"></span>
+      <span id="sr-loading-txt">Loading 3D model...</span>
+    </div>
+
+    <!-- Traffic Density Quick Bar (shown on Infinite Highway) -->
+    <div id="sr-traffic-bar" class="glass sr-traffic-bar">
+      <span class="sr-tb-lbl">TRAFFIC</span>
+      <button class="sr-mode" data-density="off">Off</button>
+      <button class="sr-mode" data-density="light">Light</button>
+      <button class="sr-mode active" data-density="normal">Norm</button>
+      <button class="sr-mode" data-density="heavy">Heavy</button>
+    </div>
+
     <!-- Bottom Minimal Showcase Bar + Mini Dyno + DRIVE -->
     <div class="sr-bottom">
       <div class="glass sr-showcase">
-        <div class="sr-car-id" id="sr-car-id-btn" title="Click to browse all cars">
-          <div class="sr-brand-sub" id="garage-brand-lbl">FERRARI</div>
+        <div class="sr-car-id" id="sr-car-id-btn" title="Click to open Garage Browser">
+          <div class="sr-brand-row">
+            <span class="sr-brand-sub" id="garage-brand-lbl">FERRARI</span>
+            <span class="pi-badge pi-s" id="garage-pi-badge">S 800</span>
+          </div>
           <div class="sr-model-name"><span id="garage-car-title">458 Italia</span> <span class="sr-dd-caret">▾</span></div>
           <div class="sr-badges">
             <span class="co-tag asp-na" id="garage-asp-tag">NA</span>
@@ -221,7 +286,17 @@
             <div class="mod-lbl">Gearbox</div>
             <div class="chip-row" data-config="transmission">
               <button class="mod-chip active" data-val="AT">Auto (AT)</button>
-              <button class="mod-chip" data-val="MT">Manual (MT · Q/E)</button>
+              <button class="mod-chip" data-val="MT">Manual (MT · Q/E/N)</button>
+            </div>
+          </div>
+          <div class="mod-group">
+            <div class="mod-lbl">Launch Control RPM</div>
+            <div class="chip-row" data-mod="launchRpmOffset">
+              <button class="mod-chip" data-val="-1000">-1K</button>
+              <button class="mod-chip" data-val="-500">-500</button>
+              <button class="mod-chip active" data-val="0">Optimal</button>
+              <button class="mod-chip" data-val="500">+500</button>
+              <button class="mod-chip" data-val="1000">+1K</button>
             </div>
           </div>
           <div class="mod-group">
@@ -305,11 +380,29 @@
     <div class="glass menu-card">
       <div class="menu-logo">PAUSED</div>
       <div class="menu-sub" id="pause-stats">Score: 0 · Overtakes: 0 · Best: —</div>
+      <div class="pause-pill-row" id="pause-preset-row" title="Driving Physics Preset">
+        <button class="sr-mode" data-preset="beginner">Beginner</button>
+        <button class="sr-mode active" data-preset="sport">Sport</button>
+        <button class="sr-mode" data-preset="pro">Pro</button>
+        <button class="sr-mode" data-preset="hardcore">Hardcore</button>
+      </div>
+      <div class="pause-pill-row" id="pause-track-row">
+        <button class="sr-mode active" data-track="highway">∞ Hwy</button>
+        <button class="sr-mode" data-track="monza">Monza</button>
+        <button class="sr-mode" data-track="suzuka">Suzuka</button>
+        <button class="sr-mode" data-track="spa">Spa</button>
+      </div>
+      <div class="pause-pill-row" id="pause-gfx-row">
+        <button class="sr-mode" data-gfx="eco">Eco</button>
+        <button class="sr-mode active" data-gfx="balanced">Balanced</button>
+        <button class="sr-mode" data-gfx="high">High</button>
+      </div>
       <div class="menu-actions">
         <button id="btn-resume" class="menu-btn hero">Resume (P)</button>
+        <button id="btn-pause-reset-track" class="menu-btn">Reset to Track (R)</button>
         <button id="btn-pause-garage" class="menu-btn">3D Showroom (G)</button>
         <button id="btn-pause-controller" class="menu-btn">Joystick &amp; Controller</button>
-        <button id="btn-pause-restart" class="menu-btn">Restart</button>
+        <button id="btn-pause-restart" class="menu-btn">Restart Run</button>
       </div>
     </div>
   </div>
@@ -342,6 +435,38 @@
         <div class="mission-title" id="mission-title">Perform 3 Near-Miss Overtakes</div>
         <div class="mission-bar-bg"><div class="mission-bar-fill" id="mission-bar"></div></div>
       </div>
+
+      <div class="glass lap-card hidden" id="circuit-lap-card">
+        <div class="lap-hdr">
+          <span id="lap-track-name">MONZA GP</span>
+          <span id="surface-badge" class="surf-badge">ASPHALT</span>
+        </div>
+        <div class="lap-main-row">
+          <span class="lap-time" id="lap-current">0:00.00</span>
+          <span class="lap-num" id="lap-count">LAP 1</span>
+        </div>
+        <div class="lap-sub-row">
+          <span id="lap-best">BEST: --:--.--</span>
+          <span id="lap-sectors">S1 — · S2 — · S3 —</span>
+        </div>
+      </div>
+
+      <div class="glass launch-card" id="launch-card">
+        <div class="lc-hdr">
+          <span id="lc-status" class="lc-status">LC: HOLD BRK+GAS</span>
+          <div class="lc-rpm-ctrl">
+            <button id="btn-lc-down" class="lc-mini-btn" title="Lower Launch RPM (-)">-</button>
+            <span id="lc-rpm-lbl">4200</span>
+            <button id="btn-lc-up" class="lc-mini-btn" title="Raise Launch RPM (+)">+</button>
+          </div>
+        </div>
+        <div class="lc-grid">
+          <div class="lc-box"><span class="lc-lbl">0–100</span><span class="lc-val" id="lc-0100">—</span></div>
+          <div class="lc-box"><span class="lc-lbl">0–200</span><span class="lc-val" id="lc-0200">—</span></div>
+          <div class="lc-box"><span class="lc-lbl">400m</span><span class="lc-val" id="lc-400m">—</span></div>
+          <div class="lc-box"><span class="lc-lbl">BEST</span><span class="lc-val" id="lc-best">—</span></div>
+        </div>
+      </div>
     </div>
 
     <div class="hud-right-col">
@@ -352,15 +477,25 @@
         <button id="btn-cam" class="btn active">Cam: Chase (C)</button>
         <button id="btn-mirrors" class="btn active">Mirrors: ON (M)</button>
         <button id="btn-sound" class="btn active">Engine: ON</button>
-        <button id="btn-controller" class="btn ctrl-trigger-btn ctrl-toolbar-btn" title="Joystick &amp; Controller Settings">
+        <button id="btn-reset-track" class="btn" title="Reset Car Straight on Track (R)">Reset (R)</button>
+        <button id="btn-hud-gfx" class="btn" title="Cycle Eco / Balanced / High">GFX: BAL</button>
+        <button id="btn-controller" class="btn ctrl-trigger-btn" title="Joystick &amp; Controller Settings">
           <span class="ctrl-dot" id="hud-ctrl-dot"></span>
-          <span id="hud-ctrl-lbl">Joystick / Controller</span>
+          <span id="hud-ctrl-lbl">Joystick</span>
         </button>
       </div>
 
+      <div class="glass assists-bar" title="Driving Assists: Click preset or toggle individual assists (1-4)">
+        <button id="btn-hud-preset" class="assist-preset-pill" title="Cycle Driving Preset (Beginner / Sport / Pro / Hardcore)">SPORT</button>
+        <button id="btn-abs" class="assist-pill" title="Toggle ABS (1)">ABS: ON</button>
+        <button id="btn-tc" class="assist-pill" title="Toggle Traction Control (2)">TC: ON</button>
+        <button id="btn-esc" class="assist-pill" title="Toggle ESC (3)">ESC: ON</button>
+        <button id="btn-csa" class="assist-pill" title="Toggle Counter-Steer Assist (4)">CSA: ON</button>
+      </div>
+
       <div class="glass radar-card">
-        <div class="radar-lbl">Traffic Radar</div>
-        <canvas id="radar-canvas" width="90" height="124"></canvas>
+        <div class="radar-lbl" id="minimap-lbl">Curved GPS</div>
+        <canvas id="radar-canvas" width="136" height="136"></canvas>
       </div>
     </div>
   </div>
@@ -376,13 +511,29 @@
       <div class="gear-col">
         <div class="gear-row">
           <button id="btn-shift-down" class="shift-btn" title="Downshift (Q)">-</button>
-          <div class="gear-badge">
+          <div class="gear-badge" id="gear-badge">
             <div class="gear-val" id="gear-val">1</div>
             <div class="gear-lbl">GEAR</div>
           </div>
           <button id="btn-shift-up" class="shift-btn" title="Upshift (E)">+</button>
         </div>
-        <button id="btn-trans-mode" class="trans-pill" title="Toggle Auto / Manual (T)">AUTO (T)</button>
+        <div class="gear-sub-row">
+          <button id="btn-gear-n" class="trans-pill n-pill" title="Neutral Gear (N)">N</button>
+          <button id="btn-trans-mode" class="trans-pill" title="Toggle Auto / Manual (T)">AUTO (T)</button>
+        </div>
+      </div>
+      <div class="sim-input-cluster" title="Live Inputs & 4-Wheel Grip/Lockup">
+        <div class="pedals-bars">
+          <div class="pbar"><div class="pbar-track"><div id="pb-brk" class="pbar-fill brk"></div></div><span>B</span></div>
+          <div class="pbar"><div class="pbar-track"><div id="pb-thr" class="pbar-fill thr"></div></div><span>G</span></div>
+          <div class="pbar-str"><div class="pbar-str-center"></div><div id="pb-str" class="pbar-str-dot"></div></div>
+        </div>
+        <div class="wheels-grid">
+          <span id="wh-fl" class="wh-box">FL</span>
+          <span id="wh-fr" class="wh-box">FR</span>
+          <span id="wh-rl" class="wh-box">RL</span>
+          <span id="wh-rr" class="wh-box">RR</span>
+        </div>
       </div>
       <div class="gauges">
         <div>
@@ -439,6 +590,7 @@
     <div class="mc-right">
       <div class="mc-aux">
         <button id="btn-mc-shift-up" type="button" aria-label="Shift Up">▲</button>
+        <button id="btn-mc-neutral" type="button" aria-label="Neutral Gear">N</button>
         <button id="btn-mc-shift-down" type="button" aria-label="Shift Down">▼</button>
         <button id="btn-nos" type="button" aria-label="Nitrous Boost">NOS</button>
         <button id="btn-handbrake" type="button" aria-label="Handbrake">HB</button>
@@ -572,6 +724,7 @@
     <div class="vj-right">
       <div class="vj-aux-row">
         <button id="vj-shift-up" type="button" class="vj-btn vj-aux" aria-label="Shift Up">▲</button>
+        <button id="vj-neutral" type="button" class="vj-btn vj-aux" aria-label="Neutral Gear">N</button>
         <button id="vj-shift-down" type="button" class="vj-btn vj-aux" aria-label="Shift Down">▼</button>
         <button id="vj-nos" type="button" class="vj-btn vj-nos" aria-label="Nitrous Boost">NOS</button>
         <button id="vj-hb" type="button" class="vj-btn vj-hb" aria-label="Handbrake">HB</button>
@@ -583,6 +736,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js?v=5"></script>
+  <script type="module" src="./js/main.js?v=15"></script>
 </body>
 </html>

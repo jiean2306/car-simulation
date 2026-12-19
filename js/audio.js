@@ -30,10 +30,17 @@ export function createAudioSystem() {
   let forcedIndGain = null;
   let engineFilter = null;
   let engineGain = null;
+  let screechSource = null;
+  let screechFilter = null;
+  let screechGain = null;
+  let gravelSource = null;
+  let gravelFilter = null;
+  let gravelGain = null;
   let masterComp = null;
   let analyser = null;
   let waveDataArray = null;
   let noiseBuffer = null;
+  let idleSuspendTimer = 0;
 
   let musicMasterGain = null;
   let soundEnabled = true;
@@ -137,11 +144,41 @@ export function createAudioSystem() {
       osc3.start();
       forcedIndOsc.start();
 
-      // White noise buffer for Turbo Blow-Off Valve (BOV) & Tire Screech
+      // White noise buffer for Turbo Blow-Off Valve (BOV), 2-Step pops & Tire Screech
       const bufSize = audioCtx.sampleRate * 0.5;
       noiseBuffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
       const data = noiseBuffer.getChannelData(0);
       for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+
+      // Persistent looped Tire Screech channel (zero per-frame node allocations)
+      screechSource = audioCtx.createBufferSource();
+      screechSource.buffer = noiseBuffer;
+      screechSource.loop = true;
+      screechFilter = audioCtx.createBiquadFilter();
+      screechFilter.type = 'bandpass';
+      screechFilter.frequency.value = 1850;
+      screechFilter.Q.value = 9.0;
+      screechGain = audioCtx.createGain();
+      screechGain.gain.value = 0.0;
+      screechSource.connect(screechFilter);
+      screechFilter.connect(screechGain);
+      screechGain.connect(masterComp);
+      screechSource.start();
+
+      // Persistent looped Gravel / Off-track scrub channel
+      gravelSource = audioCtx.createBufferSource();
+      gravelSource.buffer = noiseBuffer;
+      gravelSource.loop = true;
+      gravelFilter = audioCtx.createBiquadFilter();
+      gravelFilter.type = 'bandpass';
+      gravelFilter.frequency.value = 420;
+      gravelFilter.Q.value = 1.4;
+      gravelGain = audioCtx.createGain();
+      gravelGain.gain.value = 0.0;
+      gravelSource.connect(gravelFilter);
+      gravelFilter.connect(gravelGain);
+      gravelGain.connect(masterComp);
+      gravelSource.start();
 
       musicMasterGain = audioCtx.createGain();
       const volInput = document.getElementById('music-vol');
@@ -171,7 +208,7 @@ export function createAudioSystem() {
    * lifting off the throttle or upshifting under positive turbo boost.
    */
   function triggerTurboBOV(boostBar) {
-    if (!soundEnabled || !audioCtx || !noiseBuffer || boostBar < 0.25) return;
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running' || !noiseBuffer || boostBar < 0.25) return;
     const now = audioCtx.currentTime;
     const src = audioCtx.createBufferSource();
     src.buffer = noiseBuffer;
@@ -203,7 +240,7 @@ export function createAudioSystem() {
    * Triggers an exhaust overrun crackle/pop on manual or high-RPM gearshifts.
    */
   function triggerShiftPop() {
-    if (!soundEnabled || !audioCtx) return;
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running') return;
     const now = audioCtx.currentTime;
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
@@ -218,6 +255,54 @@ export function createAudioSystem() {
     o.stop(now + 0.1);
   }
 
+  /**
+   * Triggers a punchy 2-Step Anti-Lag Launch Control exhaust bang/pop.
+   */
+  function triggerLaunchPop() {
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running' || !noiseBuffer) return;
+    const now = audioCtx.currentTime;
+    const src = audioCtx.createBufferSource();
+    src.buffer = noiseBuffer;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520 + Math.random() * 340, now);
+    bp.Q.value = 1.6;
+    const ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(0.24, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(analyser);
+    src.start(now);
+    src.stop(now + 0.08);
+
+    const o = audioCtx.createOscillator();
+    const og = audioCtx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(135, now);
+    o.frequency.exponentialRampToValueAtTime(42, now + 0.065);
+    og.gain.setValueAtTime(0.20, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    o.connect(og);
+    og.connect(analyser);
+    o.start(now);
+    o.stop(now + 0.075);
+  }
+
+  function updateSurfaceAudio(screechIntensity, gravelIntensity, isPlaying) {
+    if (!audioCtx || !screechGain || !gravelGain) return;
+    if (!isPlaying || !soundEnabled) {
+      screechGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.06);
+      gravelGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.06);
+      return;
+    }
+    const sc = Math.max(0, Math.min(1, screechIntensity || 0));
+    const gr = Math.max(0, Math.min(1, gravelIntensity || 0));
+    screechFilter.frequency.setTargetAtTime(1550 + sc * 750, audioCtx.currentTime, 0.04);
+    screechGain.gain.setTargetAtTime(sc * 0.085, audioCtx.currentTime, 0.035);
+    gravelGain.gain.setTargetAtTime(gr * 0.11, audioCtx.currentTime, 0.05);
+  }
+
   function updateEngineAudio(rpm, redline, throttle, wantNos, isPlaying, soundProfile, aspiration, boostBar) {
     lastIsPlaying = !!isPlaying;
     syncSoundBtn();
@@ -225,7 +310,20 @@ export function createAudioSystem() {
     if (!isPlaying || !soundEnabled) {
       engineGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.08);
       if (forcedIndGain) forcedIndGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.08);
+      if (screechGain) screechGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.06);
+      if (gravelGain) gravelGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.06);
+      if (!musicPlaying && audioCtx.state === 'running') {
+        idleSuspendTimer += 0.016;
+        if (idleSuspendTimer > 0.6) {
+          audioCtx.suspend().catch(() => {});
+          idleSuspendTimer = 0;
+        }
+      }
       return;
+    }
+    idleSuspendTimer = 0;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
     }
 
     const prof = ENGINE_ACOUSTICS[soundProfile] || ENGINE_ACOUSTICS.v8_flatplane;
@@ -383,19 +481,21 @@ export function createAudioSystem() {
   const prevBtn = document.getElementById('btn-prev-track');
   if (prevBtn) prevBtn.addEventListener('click', () => {
     trackIdx = (trackIdx - 1 + TRACKS.length) % TRACKS.length;
-    document.getElementById('stereo-track').textContent = TRACKS[trackIdx].name;
+    const trackEl = document.getElementById('stereo-track');
+    if (trackEl) trackEl.textContent = TRACKS[trackIdx].name;
     if (musicPlaying) startMusicLoop();
   });
   const nextBtn = document.getElementById('btn-next-track');
   if (nextBtn) nextBtn.addEventListener('click', () => {
     trackIdx = (trackIdx + 1) % TRACKS.length;
-    document.getElementById('stereo-track').textContent = TRACKS[trackIdx].name;
+    const trackEl = document.getElementById('stereo-track');
+    if (trackEl) trackEl.textContent = TRACKS[trackIdx].name;
     if (musicPlaying) startMusicLoop();
   });
   const volSlider = document.getElementById('music-vol');
   if (volSlider) volSlider.addEventListener('input', e => {
     if (musicMasterGain && audioCtx) {
-      musicMasterGain.gain.setTargetAtTime(parseFloat(e.target.value) * 0.25, audioCtx.currentTime, 0.04);
+      musicMasterGain.gain.setTargetAtTime(parseFloat(e.target.value) * 0.32, audioCtx.currentTime, 0.04);
     }
   });
 
@@ -438,6 +538,8 @@ export function createAudioSystem() {
     playFanfare,
     triggerTurboBOV,
     triggerShiftPop,
+    triggerLaunchPop,
+    updateSurfaceAudio,
     updateEngineAudio,
     drawEngineWaveform
   };

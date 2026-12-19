@@ -40,9 +40,17 @@ export function createShowroom(assets, vehicles) {
   let roster = [];
   let index = 0;
   let camX = 0;
+  let camZCur = 7.5;
+  let camYCur = 1.92;
+  let lookYCur = 0.68;
   let drawerOpen = false;
   let pendingHeroCarId = null;
-  const modelCache = new Map(); // LRU cache of recently built showroom cars (max 4)
+  let loadingListener = null;
+  const emitLoading = (isLoading, def) => {
+    if (loadingListener) loadingListener(!!isLoading, def || null);
+  };
+  const modelCache = new Map(); // Strict LRU cache of recently built showroom cars (max 2)
+  const MAX_SHOWROOM_CACHE = 2;
 
   let userSpinHold = 0;
   let arrivalHold = 1.2;
@@ -83,17 +91,36 @@ export function createShowroom(assets, vehicles) {
       const hit = modelCache.get(cacheKey);
       modelCache.delete(cacheKey);
       modelCache.set(cacheKey, hit);
-      return { group: hit, pending: null };
+      return hit;
+    }
+    if (modelCache.has(cacheKey)) {
+      const old = modelCache.get(cacheKey);
+      modelCache.delete(cacheKey);
+      if (vehicles.disposeCarInstance) vehicles.disposeCarInstance(old);
     }
     const res = vehicles.buildCarModel(def, null, false);
     if (!res.pending) {
-      modelCache.set(cacheKey, res.group);
-      if (modelCache.size > 4) {
+      modelCache.set(cacheKey, res);
+      if (modelCache.size > MAX_SHOWROOM_CACHE) {
         const oldestKey = modelCache.keys().next().value;
+        const oldest = modelCache.get(oldestKey);
         modelCache.delete(oldestKey);
+        if (vehicles.disposeCarInstance) vehicles.disposeCarInstance(oldest);
       }
     }
     return res;
+  }
+
+  function updatePins() {
+    if (!assets.pinGLBKeys) return;
+    const def = roster[index];
+    const keys = [];
+    if (def && def.glbKey) keys.push(def.glbKey);
+    if (vehicles.getActiveGLBKey) {
+      const pk = vehicles.getActiveGLBKey();
+      if (pk) keys.push(pk);
+    }
+    assets.pinGLBKeys(keys);
   }
 
   function buildCenterCar(force = false) {
@@ -101,6 +128,8 @@ export function createShowroom(assets, vehicles) {
     const def = roster[index];
     if (!slot || !def) return;
     if (!force && slot.carId === def.id && !slot.loading) return;
+
+    updatePins();
 
     const changedCar = slot.carId !== def.id;
     const snapHeroOnArrival = pendingHeroCarId === def.id && !slot.car && userSpinHold <= 0;
@@ -114,6 +143,8 @@ export function createShowroom(assets, vehicles) {
     if (res.pending) {
       slot.loading = true;
       slot.carId = def.id;
+      slot.handle = null;
+      emitLoading(true, def);
       if (changedCar) pendingHeroCarId = def.id;
       const targetIndex = index;
       res.pending.then(loaded => {
@@ -121,12 +152,15 @@ export function createShowroom(assets, vehicles) {
           buildCenterCar(true);
         } else if (slot.carId === def.id) {
           slot.loading = false;
+          emitLoading(false, def);
         }
       });
     } else {
       slot.car = res.group;
+      slot.handle = res;
       slot.carId = def.id;
       slot.loading = false;
+      emitLoading(false, def);
       if (pendingHeroCarId === def.id) pendingHeroCarId = null;
       if (changedCar || snapHeroOnArrival) {
         slot.holder.rotation.y = HERO_ROT_Y;
@@ -178,8 +212,31 @@ export function createShowroom(assets, vehicles) {
   // Rebuild the focused car with the latest paint/aero settings
   function refreshCurrent() {
     const def = roster[index];
-    if (def) modelCache.delete(def.id);
+    if (def && modelCache.has(def.id)) {
+      const old = modelCache.get(def.id);
+      modelCache.delete(def.id);
+      if (vehicles.disposeCarInstance) vehicles.disposeCarInstance(old);
+    }
     buildCenterCar(true);
+  }
+
+  // Zero-rebuild live material update for paint/rim/caliper/tint/underglow tweaks
+  function updateMaterialsInPlace(cfg) {
+    const slot = pool[1];
+    if (slot && slot.handle && vehicles.updateCarMaterialsInPlace) {
+      if (vehicles.updateCarMaterialsInPlace(slot.handle, cfg)) return true;
+    }
+    refreshCurrent();
+    return false;
+  }
+
+  function clearCache() {
+    const center = pool[1];
+    if (center) clearSlotCar(center);
+    for (const [, h] of modelCache.entries()) {
+      if (vehicles.disposeCarInstance) vehicles.disposeCarInstance(h);
+    }
+    modelCache.clear();
   }
 
   function update(dt, t) {
@@ -187,9 +244,46 @@ export function createShowroom(assets, vehicles) {
     camX += (targetX - camX) * Math.min(1, dt * 7.5);
     floor.position.x = camX;
 
-    const lookShift = drawerOpen ? 1.45 : 0;
-    camera.position.set(camX + lookShift + 0.55, 1.92, 7.5);
-    camera.lookAt(camX + lookShift, 0.68, 0);
+    const center = pool[1];
+    const def = roster[index];
+    const chassis = (def && def.chassis) || 'coupe';
+    const defLen = (def && def.length) || 4.55;
+    const realSize = center && center.handle && center.handle.carSize;
+    const realH = realSize ? realSize.y : (chassis === 'van' ? 2.45 : (chassis === 'pickup' ? 1.98 : (chassis === 'suv' || chassis === 'minivan' ? 1.82 : 1.38)));
+    const realL = realSize ? Math.max(defLen, realSize.z) : defLen;
+
+    let extraZ = 0;
+    let targetCamY = 1.92;
+    let targetLookY = 0.68;
+    if (chassis === 'van') {
+      extraZ = Math.max(2.6, (realL - 4.7) * 1.15);
+      targetCamY = 2.48;
+      targetLookY = 1.18;
+    } else if (chassis === 'pickup') {
+      extraZ = Math.max(2.4, (realL - 4.9) * 1.05);
+      targetCamY = 2.32;
+      targetLookY = 1.04;
+    } else if (chassis === 'suv' || chassis === 'minivan') {
+      extraZ = Math.max(1.2, (realL - 4.7) * 0.85);
+      targetCamY = 2.15;
+      targetLookY = 0.90;
+    } else if (realL > 4.95) {
+      extraZ = (realL - 4.95) * 0.85;
+    }
+    if (realH > 1.72) {
+      extraZ = Math.max(extraZ, (realH - 1.50) * 2.1);
+      targetCamY = Math.max(targetCamY, 1.55 + realH * 0.44);
+      targetLookY = Math.max(targetLookY, realH * 0.48);
+    }
+
+    const lookShift = drawerOpen ? (camera.aspect < 1.35 ? 1.25 : 1.45) : 0;
+    const targetZ = (camera.aspect < 1.4 ? 7.5 + (1.4 - camera.aspect) * 3.8 : 7.5) + extraZ;
+    const kCam = Math.min(1, dt * 6.5);
+    camZCur += (targetZ - camZCur) * kCam;
+    camYCur += (targetCamY - camYCur) * kCam;
+    lookYCur += (targetLookY - lookYCur) * kCam;
+    camera.position.set(camX + lookShift + 0.55, camYCur, camZCur);
+    camera.lookAt(camX + lookShift, lookYCur, 0);
 
     key.position.set(camX + 1.5, 9, 3.5);
     key.target.position.set(camX, 0, 0);
@@ -198,7 +292,6 @@ export function createShowroom(assets, vehicles) {
 
     userSpinHold = Math.max(0, userSpinHold - dt);
     arrivalHold = Math.max(0, arrivalHold - dt);
-    const center = pool[1];
     const targetEmissive = center.loading
       ? 1.8 + Math.sin(t * 8.0) * 1.4
       : 2.2 + Math.sin(t * 2.4) * 0.45;
@@ -251,10 +344,14 @@ export function createShowroom(assets, vehicles) {
     setIndex,
     getIndex: () => index,
     refreshCurrent,
+    updateMaterialsInPlace,
+    clearCache,
     update,
     spinTurntable,
     resize,
     setDrawerOpen: v => { drawerOpen = v; },
+    setLoadingListener: fn => { loadingListener = typeof fn === 'function' ? fn : null; },
+    isLoading: () => !!(pool[1] && pool[1].loading),
     onPointerDown,
     onPointerMove,
     onPointerUp

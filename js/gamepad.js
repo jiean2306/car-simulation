@@ -14,6 +14,7 @@ export const ACTION_DEFS = [
   { key: 'nos',         label: 'Nitrous Boost',     bipolar: false, group: 'Drive' },
   { key: 'shiftUp',     label: 'Shift Up (MT)',     bipolar: false, group: 'Gearbox' },
   { key: 'shiftDown',   label: 'Shift Down (MT)',   bipolar: false, group: 'Gearbox' },
+  { key: 'neutral',     label: 'Neutral Gear (N)',  bipolar: false, group: 'Gearbox' },
   { key: 'toggleTrans', label: 'Toggle AT / MT',    bipolar: false, group: 'Gearbox' },
   { key: 'camera',      label: 'Cycle Camera',      bipolar: false, group: 'View & UI' },
   { key: 'mirrors',     label: 'Toggle Mirrors',    bipolar: false, group: 'View & UI' },
@@ -250,6 +251,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
     b.handbrake = [{ type: 'button', index: 1 }];
     b.shiftDown = [{ type: 'button', index: 4 }];
     b.shiftUp = [{ type: 'button', index: 5 }];
+    b.neutral = [{ type: 'button', index: 13 }];
     b.toggleTrans = [{ type: 'button', index: 2 }];
     b.camera = [{ type: 'button', index: 3 }];
     b.mirrors = [{ type: 'button', index: 12 }];
@@ -268,6 +270,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
       b.steerLeft = [{ type: 'hat', index: 9, dir: 'left' }];
       b.steerRight = [{ type: 'hat', index: 9, dir: 'right' }];
       b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+      b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
     }
     b.throttle = [{ type: 'axis-neg', index: 1 }];
     b.brake = [{ type: 'axis-pos', index: 1 }];
@@ -325,6 +328,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
     b.toggleTrans = [{ type: 'button', index: 2 }];
     b.camera = [{ type: 'button', index: 3 }];
     b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+    b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
     b.showroom = [{ type: 'button', index: 8 }];
     b.pause = [{ type: 'button', index: 9 }];
     return {
@@ -351,6 +355,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
       b.toggleTrans = [{ type: 'button', index: 3 }]; // Square
       b.camera = [{ type: 'button', index: 0 }];      // Triangle
       b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+      b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
       b.showroom = [{ type: 'button', index: 8 }];    // Select
       b.pause = [{ type: 'button', index: 9 }];       // Start
       b.lookX = [{ type: 'axis-bipolar', index: 2, invert: false }];
@@ -381,6 +386,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
       b.toggleTrans = [{ type: 'button', index: 2 }];
       b.camera = [{ type: 'button', index: 3 }];
       b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+      b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
       b.showroom = [{ type: 'button', index: 8 }];
       b.pause = [{ type: 'button', index: 9 }];
     } else if (edge.neg1.length >= 2) {
@@ -393,6 +399,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
       b.toggleTrans = [{ type: 'button', index: 2 }];
       b.camera = [{ type: 'button', index: 3 }];
       b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+      b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
       b.showroom = [{ type: 'button', index: 8 }];
       b.pause = [{ type: 'button', index: 9 }];
     } else {
@@ -405,6 +412,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
       b.toggleTrans = [{ type: 'button', index: 2 }];
       b.camera = [{ type: 'button', index: 3 }];
       b.mirrors = [{ type: 'hat', index: 9, dir: 'up' }];
+      b.neutral = [{ type: 'hat', index: 9, dir: 'down' }];
       b.showroom = [{ type: 'button', index: 8 }];
       b.pause = [{ type: 'button', index: 9 }];
     }
@@ -425,6 +433,7 @@ export function buildPresetProfile(presetKey, gp = null, restAxes = null) {
   b.handbrake = [{ type: 'button', index: 1 }];
   b.shiftDown = [{ type: 'button', index: 4 }];
   b.shiftUp = [{ type: 'button', index: 5 }];
+  b.neutral = [{ type: 'button', index: 13 }];
   b.toggleTrans = [{ type: 'button', index: 2 }];
   b.camera = [{ type: 'button', index: 3 }];
   b.mirrors = [{ type: 'button', index: 12 }];
@@ -989,6 +998,7 @@ export function createControllerManager(callbacks = {}) {
   bindVjButton('vj-hb', v => { vInput.handbrake = v; });
   bindVjButton('vj-shift-up', v => { if (v && cb.onShiftUp) cb.onShiftUp(); });
   bindVjButton('vj-shift-down', v => { if (v && cb.onShiftDown) cb.onShiftDown(); });
+  bindVjButton('vj-neutral', v => { if (v && cb.onNeutral) cb.onNeutral(); });
 
   function syncVirtualVisibility(gameState, isMobile = false) {
     const active = gameState === 'playing' && settings.virtualMode !== 'off' && !modalOpen;
@@ -1556,6 +1566,7 @@ export function createControllerManager(callbacks = {}) {
       if (!modalOpen) {
         const shiftUp = evalActionRaw(b.shiftUp, primaryGp, prof, gps, false) > 0.5;
         const shiftDown = evalActionRaw(b.shiftDown, primaryGp, prof, gps, false) > 0.5;
+        const neutralBtn = evalActionRaw(b.neutral, primaryGp, prof, gps, false) > 0.5;
         const toggleTrans = evalActionRaw(b.toggleTrans, primaryGp, prof, gps, false) > 0.5;
         const camBtn = evalActionRaw(b.camera, primaryGp, prof, gps, false) > 0.5;
         const mirBtn = evalActionRaw(b.mirrors, primaryGp, prof, gps, false) > 0.5;
@@ -1587,6 +1598,7 @@ export function createControllerManager(callbacks = {}) {
           // Sync edge latches cleanly during modal-close / state-change lockout without firing actions
           prevPressed.shiftUp = shiftUp;
           prevPressed.shiftDown = shiftDown;
+          prevPressed.neutral = neutralBtn;
           prevPressed.toggleTrans = toggleTrans;
           prevPressed.camera = camBtn;
           prevPressed.mirrors = mirBtn;
@@ -1603,6 +1615,7 @@ export function createControllerManager(callbacks = {}) {
         } else if (gameState === 'playing') {
           if (isEdge('shiftUp', shiftUp) && cb.onShiftUp) cb.onShiftUp();
           if (isEdge('shiftDown', shiftDown) && cb.onShiftDown) cb.onShiftDown();
+          if (isEdge('neutral', neutralBtn) && cb.onNeutral) cb.onNeutral();
           if (isEdge('toggleTrans', toggleTrans) && cb.onToggleTrans) cb.onToggleTrans();
           if (isEdge('camera', camBtn) && cb.onCamera) cb.onCamera();
           if (isEdge('mirrors', mirBtn) && cb.onMirrors) cb.onMirrors();
@@ -1632,6 +1645,7 @@ export function createControllerManager(callbacks = {}) {
           prevUi.mode = isMode;
           prevPressed.shiftUp = shiftUp;
           prevPressed.shiftDown = shiftDown;
+          prevPressed.neutral = neutralBtn;
           prevPressed.toggleTrans = toggleTrans;
           prevPressed.camera = camBtn;
           prevPressed.mirrors = mirBtn;

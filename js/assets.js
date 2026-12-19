@@ -4,7 +4,7 @@ import { DRACOLoader } from '../vendor/DRACOLoader.js';
 import { RGBELoader } from '../vendor/RGBELoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
 
-const ASSET_VER = '?v=3';
+const ASSET_VER = '?v=4';
 
 const MODEL_URLS = {
   ferrari:              './assets/models/ferrari.glb',
@@ -50,8 +50,92 @@ const MODEL_URLS = {
   tesla_model3:         './assets/models/tesla_model3.glb',
   jeep_wrangler:        './assets/models/jeep_wrangler.glb',
   saloon:               './assets/models/saloon.glb',
-  xiaomi_yu7:           './assets/models/xiaomi_yu7.glb'
+  xiaomi_yu7:           './assets/models/xiaomi_yu7.glb',
+  // ---- 38 New Real 3D Vehicles (Everyday, Vans, Trucks, Kei, Wagons, Classics, Supercars) ----
+  toyota_corolla_2014:  './assets/models/toyota_corolla_2014.glb',
+  honda_prelude_1983:   './assets/models/honda_prelude_1983.glb',
+  mini_countryman_2017: './assets/models/mini_countryman_2017.glb',
+  volvo_v60_polestar:   './assets/models/volvo_v60_polestar.glb',
+  volvo_ex30:           './assets/models/volvo_ex30.glb',
+  fiat_ducato:          './assets/models/fiat_ducato.glb',
+  mercedes_sprinter:    './assets/models/mercedes_sprinter.glb',
+  iveco_daily_2019:     './assets/models/iveco_daily_2019.glb',
+  iveco_daily_1982:     './assets/models/iveco_daily_1982.glb',
+  mitsubishi_delica:    './assets/models/mitsubishi_delica.glb',
+  mazda_titan:          './assets/models/mazda_titan.glb',
+  dacia_duster:         './assets/models/dacia_duster.glb',
+  gmc_hummer_ev:        './assets/models/gmc_hummer_ev.glb',
+  hyundai_ioniq5:       './assets/models/hyundai_ioniq5.glb',
+  hyundai_tucson:       './assets/models/hyundai_tucson.glb',
+  nissan_350z:          './assets/models/nissan_350z.glb',
+  nissan_skyline_r32:   './assets/models/nissan_skyline_r32.glb',
+  audi_tt_roadster:     './assets/models/audi_tt_roadster.glb',
+  bmw_x4:               './assets/models/bmw_x4.glb',
+  mercedes_sl65_black:  './assets/models/mercedes_sl65_black.glb',
+  city_micro_2007:      './assets/models/city_micro_2007.glb',
+  urban_hatch_2011:     './assets/models/urban_hatch_2011.glb',
+  classic_wagon_1980:   './assets/models/classic_wagon_1980.glb',
+  ford_f150_raptor:     './assets/models/ford_f150_raptor.glb',
+  honda_civic_typer:    './assets/models/honda_civic_typer.glb',
+  vw_golf_mk2:          './assets/models/vw_golf_mk2.glb',
+  porsche_panamera_st:  './assets/models/porsche_panamera_st.glb',
+  porsche_taycan:       './assets/models/porsche_taycan.glb',
+  chevy_camaro_ss:      './assets/models/chevy_camaro_ss.glb',
+  mazda_miata_na:       './assets/models/mazda_miata_na.glb',
+  nissan_skyline_r34:   './assets/models/nissan_skyline_r34.glb',
+  nissan_silvia_s15:    './assets/models/nissan_silvia_s15.glb',
+  lambo_centenario:     './assets/models/lambo_centenario.glb',
+  bmw_m3_e30:           './assets/models/bmw_m3_e30.glb',
+  chery_arrizo8:        './assets/models/chery_arrizo8.glb',
+  mclaren_720s:         './assets/models/mclaren_720s.glb',
+  bugatti_chiron:       './assets/models/bugatti_chiron.glb',
+  koenigsegg_jesko:     './assets/models/koenigsegg_jesko.glb'
 };
+
+const TEX_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap', 'displacementMap', 'specularMap'];
+
+/**
+ * Recursively disposes GPU resources on a Three.js Object3D tree.
+ */
+export function disposeObject3D(root, opts = {}) {
+  if (!root) return;
+  const disposeGeos = !!opts.disposeGeometries;
+  const disposeMats = !!opts.disposeMaterials;
+  const disposeTexs = !!opts.disposeTextures;
+  const excludeMats = opts.excludeMaterials || null;
+  const excludeGeos = opts.excludeGeometries || null;
+  const excludeTexs = opts.excludeTextures || null;
+  const seenGeos = new Set();
+  const seenMats = new Set();
+  const seenTexs = new Set();
+
+  root.traverse(node => {
+    if (disposeGeos && node.geometry && (!excludeGeos || !excludeGeos.has(node.geometry)) && !seenGeos.has(node.geometry)) {
+      seenGeos.add(node.geometry);
+      node.geometry.dispose();
+    }
+    if ((disposeMats || disposeTexs) && node.material) {
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m || seenMats.has(m)) continue;
+        seenMats.add(m);
+        if (disposeTexs) {
+          for (let j = 0; j < TEX_SLOTS.length; j++) {
+            const tex = m[TEX_SLOTS[j]];
+            if (tex && tex.isTexture && (!excludeTexs || !excludeTexs.has(tex)) && !seenTexs.has(tex)) {
+              seenTexs.add(tex);
+              tex.dispose();
+            }
+          }
+        }
+        if (disposeMats && (!excludeMats || !excludeMats.has(m))) {
+          m.dispose();
+        }
+      }
+    }
+  });
+}
 
 export async function loadAllAssets(renderer, onProgress) {
   const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
@@ -66,12 +150,68 @@ export async function loadAllAssets(renderer, onProgress) {
   const rgbeLoader = new RGBELoader();
   const texLoader = new THREE.TextureLoader();
 
-  const modelsCache = {};
+  // Strict LRU cache: key -> scene (Map maintains insertion order; touch moves to end)
+  const modelsCache = new Map();
+  const modelsProxy = new Proxy({}, {
+    get(_, prop) { return typeof prop === 'string' ? (modelsCache.get(prop) || null) : undefined; },
+    has(_, prop) { return typeof prop === 'string' && modelsCache.has(prop); },
+    ownKeys() { return Array.from(modelsCache.keys()); },
+    getOwnPropertyDescriptor(_, prop) {
+      return modelsCache.has(prop) ? { enumerable: true, configurable: true, value: modelsCache.get(prop) } : undefined;
+    }
+  });
+
   const pendingLoads = {};
   const failedLoads = new Set();
+  const pinnedKeys = new Set(['ferrari']);
+  const evictionListeners = [];
+  let maxCachedModels = 3;
 
-  // Boot items: 1 HDR + 3 textures + 3 lightweight core chassis (~2.7 MB total)
-  const bootKeys = ['ferrari', 'bmwm5', 'porsche_718'];
+  function touchCache(key) {
+    if (!modelsCache.has(key)) return;
+    const val = modelsCache.get(key);
+    modelsCache.delete(key);
+    modelsCache.set(key, val);
+  }
+
+  function evictIfNeeded(protectKey = null) {
+    if (modelsCache.size <= maxCachedModels) return;
+    const keys = Array.from(modelsCache.keys());
+    for (let i = 0; i < keys.length && modelsCache.size > maxCachedModels; i++) {
+      const k = keys[i];
+      if (pinnedKeys.has(k) || k === protectKey) continue;
+      const oldScene = modelsCache.get(k);
+      modelsCache.delete(k);
+      if (oldScene) {
+        disposeObject3D(oldScene, { disposeGeometries: true, disposeMaterials: true, disposeTextures: true });
+      }
+      for (let j = 0; j < evictionListeners.length; j++) {
+        try { evictionListeners[j](k); } catch (_) {}
+      }
+    }
+  }
+
+  function pinGLBKeys(keysIterable) {
+    pinnedKeys.clear();
+    if (keysIterable) {
+      for (const k of keysIterable) {
+        if (k) pinnedKeys.add(k);
+      }
+    }
+    evictIfNeeded();
+  }
+
+  function setMaxCachedModels(n) {
+    maxCachedModels = Math.max(1, Math.min(8, n | 0));
+    evictIfNeeded();
+  }
+
+  function onEvict(fn) {
+    if (typeof fn === 'function') evictionListeners.push(fn);
+  }
+
+  // Boot items: 1 HDR + 3 lightweight textures + ONLY 1 GLB ('ferrari' ~1.6 MB) for fast boot & low RAM!
+  const bootKeys = ['ferrari'];
   const progressItems = ['hdr', 'ao', 'carbonC', 'carbonN', ...bootKeys.map(k => `glb_${k}`)];
   const progressMap = Object.fromEntries(progressItems.map(id => [id, 0]));
   let lastLabel = 'Initializing 3D Showroom...';
@@ -105,9 +245,10 @@ export async function loadAllAssets(renderer, onProgress) {
   }
 
   function loadGLBKey(key, onStepLabel = null, progId = null) {
-    if (modelsCache[key]) {
+    if (modelsCache.has(key)) {
+      touchCache(key);
       if (progId) emitProgress(progId, 1);
-      return Promise.resolve(modelsCache[key]);
+      return Promise.resolve(modelsCache.get(key));
     }
     if (failedLoads.has(key)) {
       if (progId) emitProgress(progId, 1);
@@ -124,11 +265,17 @@ export async function loadAllAssets(renderer, onProgress) {
       gltfLoader.load(
         url + ASSET_VER,
         gltf => {
-          modelsCache[key] = gltf ? gltf.scene : null;
-          if (!modelsCache[key]) failedLoads.add(key);
+          delete pendingLoads[key];
+          const sc = gltf ? gltf.scene : null;
+          if (!sc) {
+            failedLoads.add(key);
+          } else {
+            modelsCache.set(key, sc);
+            evictIfNeeded(key);
+          }
           if (progId) emitProgress(progId, 1);
           if (onStepLabel) onStepLabel();
-          resolve(modelsCache[key]);
+          resolve(sc);
         },
         xhr => {
           if (progId && xhr && xhr.lengthComputable && xhr.total > 0) {
@@ -136,6 +283,7 @@ export async function loadAllAssets(renderer, onProgress) {
           }
         },
         err => {
+          delete pendingLoads[key];
           console.warn('GLB load warning:', url, err);
           failedLoads.add(key);
           if (progId) emitProgress(progId, 1);
@@ -200,8 +348,8 @@ export async function loadAllAssets(renderer, onProgress) {
   ] = await Promise.all([
     withTimeout(loadHDR('./assets/hdr/blouberg_sunrise_2_1k.hdr', 'Loaded Studio Reflection Map (.HDR)', 'hdr'), BOOT_TIMEOUT_MS, null, () => emitProgress('hdr', 1)),
     withTimeout(loadTex('./assets/textures/ferrari_ao.png', 1, 1, false, 'Loaded Chassis Contact Shadow Map', 'ao'), BOOT_TIMEOUT_MS, null, () => emitProgress('ao', 1)),
-    withTimeout(loadTex('./assets/textures/Carbon.png', 12, 12, true, 'Loaded Carbon Fiber Weave Maps', 'carbonC'), BOOT_TIMEOUT_MS, null, () => emitProgress('carbonC', 1)),
-    withTimeout(loadTex('./assets/textures/Carbon_Normal.png', 12, 12, false, null, 'carbonN'), BOOT_TIMEOUT_MS, null, () => emitProgress('carbonN', 1)),
+    withTimeout(loadTex('./assets/textures/Carbon.png', 48, 48, true, 'Loaded Carbon Fiber Weave Maps', 'carbonC'), BOOT_TIMEOUT_MS, null, () => emitProgress('carbonC', 1)),
+    withTimeout(loadTex('./assets/textures/Carbon_Normal.png', 48, 48, false, null, 'carbonN'), BOOT_TIMEOUT_MS, null, () => emitProgress('carbonN', 1)),
     ...bootKeys.map(k =>
       withTimeout(
         loadGLBKey(k, () => emitProgress(`glb_${k}`, 1, `Loaded 3D ${k.toUpperCase()} Chassis (.GLB)`), `glb_${k}`),
@@ -212,12 +360,16 @@ export async function loadAllAssets(renderer, onProgress) {
     )
   ]);
 
-  // Load remaining .GLB models strictly on demand when selected in the showroom
-  // so background Draco decoding never competes with rendering or car switching.
   return {
-    models: modelsCache,
+    models: modelsProxy,
     ensureGLBModel: loadGLBKey,
     isGLBFailed: k => failedLoads.has(k),
+    pinGLBKeys,
+    setMaxCachedModels,
+    onEvict,
+    getCachedModelCount: () => modelsCache.size,
+    getCachedModelKeys: () => Array.from(modelsCache.keys()),
+    disposeObject3D,
     hdrs: {
       morning: hdrMorning
     },
