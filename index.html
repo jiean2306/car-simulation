@@ -12,7 +12,7 @@
   </script>
   <title>Zootopia Velocity — 3D Showroom &amp; Driving Simulator</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Cpath d='M12 38l7-12h26l7 12v10H12z' fill='%2338bdf8'/%3E%3Ccircle cx='20' cy='48' r='6' fill='%23f59e0b'/%3E%3Ccircle cx='44' cy='48' r='6' fill='%23f59e0b'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./css/style.css?v=3" />
+  <link rel="stylesheet" href="./css/style.css?v=5" />
 </head>
 <body>
   <div id="canvas-container"></div>
@@ -47,6 +47,10 @@
           <button class="sr-mode" data-mode="timeattack">Time</button>
           <button class="sr-mode" data-mode="freeride">Free</button>
         </div>
+        <button id="btn-sr-controller" class="btn ctrl-trigger-btn" title="Joystick &amp; Controller Settings">
+          <span class="ctrl-dot" id="sr-ctrl-dot"></span>
+          <span id="sr-ctrl-lbl">Joystick</span>
+        </button>
         <button id="btn-toggle-custom" class="btn primary">Customize</button>
       </div>
     </div>
@@ -304,6 +308,7 @@
       <div class="menu-actions">
         <button id="btn-resume" class="menu-btn hero">Resume (P)</button>
         <button id="btn-pause-garage" class="menu-btn">3D Showroom (G)</button>
+        <button id="btn-pause-controller" class="menu-btn">Joystick &amp; Controller</button>
         <button id="btn-pause-restart" class="menu-btn">Restart</button>
       </div>
     </div>
@@ -347,6 +352,10 @@
         <button id="btn-cam" class="btn active">Cam: Chase (C)</button>
         <button id="btn-mirrors" class="btn active">Mirrors: ON (M)</button>
         <button id="btn-sound" class="btn active">Engine: ON</button>
+        <button id="btn-controller" class="btn ctrl-trigger-btn ctrl-toolbar-btn" title="Joystick &amp; Controller Settings">
+          <span class="ctrl-dot" id="hud-ctrl-dot"></span>
+          <span id="hud-ctrl-lbl">Joystick / Controller</span>
+        </button>
       </div>
 
       <div class="glass radar-card">
@@ -441,6 +450,139 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js?v=3"></script>
+  <!-- CONTROLLER & JOYSTICK SETUP MODAL -->
+  <div id="controller-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="ctrl-modal-title">
+    <div class="glass ctrl-card">
+      <div class="ctrl-hdr">
+        <div>
+          <div id="ctrl-modal-title" class="ctrl-title">Joystick &amp; Controller Setup</div>
+          <div class="ctrl-sub">Xbox · PlayStation · Nintendo · DirectInput · Flight Stick · Racing Wheel · Virtual Stick</div>
+        </div>
+        <button id="btn-ctrl-close" class="btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="ctrl-body">
+        <div class="ctrl-section">
+          <div class="ctrl-row">
+            <label for="ctrl-device-select" class="ctrl-lbl">Active Device</label>
+            <span id="ctrl-status-pill" class="ctrl-status-pill">No Controller Connected</span>
+          </div>
+          <select id="ctrl-device-select" class="ctrl-select" aria-label="Select Controller"></select>
+          <div id="ctrl-wake-hint" class="ctrl-hint">Plug in any USB/Bluetooth controller, wheel, or flight stick and press any button or move a stick to wake it — or enable the On-Screen Virtual Analog Joystick below.</div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-lbl">Controller Preset</div>
+          <div id="ctrl-preset-row" class="ctrl-pill-row">
+            <button type="button" class="ctrl-pill active" data-preset="standard">Standard Pad</button>
+            <button type="button" class="ctrl-pill" data-preset="dualstick">Dual-Stick GT</button>
+            <button type="button" class="ctrl-pill" data-preset="flightstick">Flight Stick</button>
+            <button type="button" class="ctrl-pill" data-preset="wheel">Racing Wheel</button>
+            <button type="button" class="ctrl-pill" data-preset="directinput">Generic USB</button>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-lbl">On-Screen Virtual Analog Joystick (Touch / Mouse)</div>
+          <div id="ctrl-virtual-row" class="ctrl-pill-row">
+            <button type="button" class="ctrl-pill active" data-virtual="off">Off</button>
+            <button type="button" class="ctrl-pill" data-virtual="dual">Analog Stick + Pedals</button>
+            <button type="button" class="ctrl-pill" data-virtual="single">Single 360° Stick</button>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-row">
+            <span class="ctrl-lbl">Axis Calibration &amp; Feel</span>
+            <button type="button" id="btn-ctrl-calibrate" class="btn">Calibrate Rest / Center</button>
+          </div>
+          <div class="ctrl-sliders">
+            <label class="ctrl-slider-row">
+              <span>Deadzone</span>
+              <input type="range" id="ctrl-deadzone" min="0" max="0.40" step="0.01" value="0.12" />
+              <span id="ctrl-deadzone-val" class="ctrl-sval">12%</span>
+            </label>
+            <label class="ctrl-slider-row">
+              <span>Sensitivity</span>
+              <input type="range" id="ctrl-sensitivity" min="0.5" max="1.6" step="0.05" value="1.0" />
+              <span id="ctrl-sensitivity-val" class="ctrl-sval">1.00×</span>
+            </label>
+            <label class="ctrl-slider-row">
+              <span>Linearity</span>
+              <input type="range" id="ctrl-linearity" min="0.8" max="2.5" step="0.05" value="1.45" />
+              <span id="ctrl-linearity-val" class="ctrl-sval">1.45</span>
+            </label>
+          </div>
+          <div class="ctrl-toggles">
+            <label class="ctrl-check"><input type="checkbox" id="ctrl-invert-steer" /> Invert Steering</label>
+            <label class="ctrl-check"><input type="checkbox" id="ctrl-rumble" checked /> Vibration / Rumble</label>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-lbl">Live Input Monitor</div>
+          <div class="ctrl-monitors">
+            <div class="ctrl-mon-item">
+              <div class="ctrl-mon-top"><span>STEER</span><span id="ctrl-mon-steer-val">0%</span></div>
+              <div class="ctrl-mon-track steer"><div class="ctrl-mon-center"></div><div id="ctrl-mon-steer" class="ctrl-mon-fill steer"></div></div>
+            </div>
+            <div class="ctrl-mon-item">
+              <div class="ctrl-mon-top"><span>THROTTLE</span><span id="ctrl-mon-thr-val">0%</span></div>
+              <div class="ctrl-mon-track"><div id="ctrl-mon-thr" class="ctrl-mon-fill thr"></div></div>
+            </div>
+            <div class="ctrl-mon-item">
+              <div class="ctrl-mon-top"><span>BRAKE</span><span id="ctrl-mon-brk-val">0%</span></div>
+              <div class="ctrl-mon-track"><div id="ctrl-mon-brk" class="ctrl-mon-fill brk"></div></div>
+            </div>
+            <div class="ctrl-mon-badges">
+              <span id="ctrl-mon-nos" class="ctrl-mon-badge">NOS</span>
+              <span id="ctrl-mon-hb" class="ctrl-mon-badge">HB</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-lbl">Button &amp; Axis Remapping (Click a slot, then press/move any control)</div>
+          <div id="ctrl-bind-grid" class="ctrl-bind-grid"></div>
+        </div>
+
+        <details id="ctrl-diag-details" class="ctrl-diag">
+          <summary>Raw Axes &amp; Buttons Diagnostic Inspector</summary>
+          <div id="ctrl-diag-content" class="ctrl-diag-content">Open to inspect raw HID axes &amp; buttons.</div>
+        </details>
+      </div>
+
+      <div class="ctrl-ftr">
+        <button type="button" id="btn-ctrl-reset" class="btn">Reset Defaults</button>
+        <button type="button" id="btn-ctrl-done" class="btn primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ON-SCREEN VIRTUAL ANALOG JOYSTICK (DESKTOP & MOBILE) -->
+  <div id="virtual-joystick-layer" class="hidden" data-mode="dual" aria-label="On-Screen Virtual Analog Joystick">
+    <div class="vj-left">
+      <div id="vj-stick-pad" class="vj-pad" role="application" aria-label="Virtual Analog Joystick">
+        <div class="vj-cross-h"></div>
+        <div class="vj-cross-v"></div>
+        <div id="vj-stick-knob" class="vj-knob"></div>
+      </div>
+      <div id="vj-mode-lbl" class="vj-lbl">STEER STICK</div>
+    </div>
+    <div class="vj-right">
+      <div class="vj-aux-row">
+        <button id="vj-shift-up" type="button" class="vj-btn vj-aux" aria-label="Shift Up">▲</button>
+        <button id="vj-shift-down" type="button" class="vj-btn vj-aux" aria-label="Shift Down">▼</button>
+        <button id="vj-nos" type="button" class="vj-btn vj-nos" aria-label="Nitrous Boost">NOS</button>
+        <button id="vj-hb" type="button" class="vj-btn vj-hb" aria-label="Handbrake">HB</button>
+      </div>
+      <div id="vj-pedals-row" class="vj-pedals-row">
+        <button id="vj-brake" type="button" class="vj-btn vj-brake" aria-label="Brake / Reverse">BRK</button>
+        <button id="vj-gas" type="button" class="vj-btn vj-gas" aria-label="Throttle / Gas">GAS</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js?v=5"></script>
 </body>
 </html>

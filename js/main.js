@@ -21,6 +21,7 @@ import {
 } from './vehicles.js';
 import { createAudioSystem } from './audio.js';
 import { createShowroom } from './showroom.js';
+import { createControllerManager } from './gamepad.js';
 
 (async function initGame() {
   const loadStatusEl = document.getElementById('load-status');
@@ -509,6 +510,7 @@ import { createShowroom } from './showroom.js';
         phys.rpm = Math.min(specs.redline * 0.96, Math.max(phys.rpm + 450, newWheelRpm));
       }
       phys.shiftCutTimer = 0.085; // 85ms clutch torque cut
+      if (typeof controller !== 'undefined' && controller) controller.rumble(0.28, 0.42, 70);
     }
   }
 
@@ -615,7 +617,12 @@ import { createShowroom } from './showroom.js';
   }
 
   function syncMobileControls() {
-    if (mobileControls) mobileControls.classList.toggle('hidden', !(gameState === 'playing' && isMobile));
+    const virtualActive = (typeof controller !== 'undefined' && controller)
+      ? controller.syncVirtualVisibility(gameState, isMobile)
+      : false;
+    if (mobileControls) {
+      mobileControls.classList.toggle('hidden', !(gameState === 'playing' && isMobile && !virtualActive));
+    }
   }
 
   function setGameState(next) {
@@ -686,17 +693,22 @@ import { createShowroom } from './showroom.js';
   document.getElementById('btn-pause').addEventListener('click', () => {
     setGameState(gameState === 'paused' ? 'playing' : 'paused');
   });
-  document.getElementById('btn-resume').addEventListener('click', () => setGameState('playing'));
+  document.getElementById('btn-resume').addEventListener('click', () => {
+    audio.ensureAudio(true);
+    setGameState('playing');
+  });
   document.getElementById('btn-pause-garage').addEventListener('click', () => setGameState('garage'));
   document.getElementById('btn-pause-restart').addEventListener('click', () => {
+    audio.ensureAudio(true);
     resetRun();
     setGameState('playing');
   });
   document.getElementById('btn-garage').addEventListener('click', () => {
+    audio.ensureAudio(true);
     setGameState(gameState === 'garage' ? 'playing' : 'garage');
   });
   document.getElementById('btn-drive-now').addEventListener('click', () => {
-    audio.ensureAudio();
+    audio.ensureAudio(true);
     setGameState('playing');
   });
 
@@ -799,8 +811,148 @@ import { createShowroom } from './showroom.js';
   const CAM_MODES = ['Chase', 'Hood', 'Cockpit', 'Orbit'];
   let orbitYaw = 0.65, orbitPitch = 0.20, orbitDist = 5.5, dragging = false, lastMX = 0, lastMY = 0;
   const btnCam = document.getElementById('btn-cam');
+  const btnSrController = document.getElementById('btn-sr-controller');
+  const btnHudController = document.getElementById('btn-controller');
+  const btnPauseController = document.getElementById('btn-pause-controller');
+  const srCtrlDot = document.getElementById('sr-ctrl-dot');
+  const srCtrlLbl = document.getElementById('sr-ctrl-lbl');
+  const hudCtrlDot = document.getElementById('hud-ctrl-dot');
+  const hudCtrlLbl = document.getElementById('hud-ctrl-lbl');
+
+  const pauseMenuBtns = [
+    document.getElementById('btn-resume'),
+    document.getElementById('btn-pause-garage'),
+    btnPauseController,
+    document.getElementById('btn-pause-restart')
+  ].filter(Boolean);
+  let pauseFocusIdx = 0;
+  function updatePauseFocusUI() {
+    pauseMenuBtns.forEach((b, idx) => b.classList.toggle('gp-focus', idx === pauseFocusIdx));
+  }
+  function clearPauseFocusUI() {
+    pauseMenuBtns.forEach(b => b.classList.remove('gp-focus'));
+  }
+
+  let controllerModalOpen = false;
+  let lastNosRumbleAt = 0;
+
+  const controller = createControllerManager({
+    onWakeAudio: () => audio.ensureAudio(false),
+    onShiftUp: () => {
+      if (gameState !== 'playing') return;
+      setTransmissionMode('MT');
+      manualShift(1);
+    },
+    onShiftDown: () => {
+      if (gameState !== 'playing') return;
+      setTransmissionMode('MT');
+      manualShift(-1);
+    },
+    onToggleTrans: () => toggleTransmission(),
+    onCamera: () => {
+      if (gameState !== 'playing') return;
+      camModeIdx = (camModeIdx + 1) % CAM_MODES.length;
+      btnCam.textContent = `Cam: ${CAM_MODES[camModeIdx]} (C)`;
+    },
+    onMirrors: () => toggleMirrors(),
+    onPause: () => {
+      if (gameState === 'playing') {
+        pauseFocusIdx = 0;
+        setGameState('paused');
+        updatePauseFocusUI();
+      } else if (gameState === 'paused') {
+        clearPauseFocusUI();
+        setGameState('playing');
+      }
+    },
+    onShowroom: () => {
+      clearPauseFocusUI();
+      setGameState(gameState === 'garage' ? 'playing' : 'garage');
+    },
+    onUiLeft: () => {
+      if (gameState === 'garage') stepShowroom(-1);
+    },
+    onUiRight: () => {
+      if (gameState === 'garage') stepShowroom(1);
+    },
+    onUiUp: () => {
+      if (gameState === 'paused' && pauseMenuBtns.length) {
+        pauseFocusIdx = (pauseFocusIdx - 1 + pauseMenuBtns.length) % pauseMenuBtns.length;
+        updatePauseFocusUI();
+      }
+    },
+    onUiDown: () => {
+      if (gameState === 'paused' && pauseMenuBtns.length) {
+        pauseFocusIdx = (pauseFocusIdx + 1) % pauseMenuBtns.length;
+        updatePauseFocusUI();
+      }
+    },
+    onUiConfirm: () => {
+      if (gameState === 'garage') {
+        audio.ensureAudio(false);
+        setGameState('playing');
+      } else if (gameState === 'paused' && pauseMenuBtns[pauseFocusIdx]) {
+        pauseMenuBtns[pauseFocusIdx].click();
+      }
+    },
+    onUiBack: () => {
+      if (gameState === 'garage') {
+        if (carDropdownOpen) setCarDropdownOpen(false);
+        else if (drawerOpen) setDrawerOpen(false);
+      } else if (gameState === 'paused') {
+        clearPauseFocusUI();
+        setGameState('playing');
+      }
+    },
+    onUiCustom: () => {
+      if (gameState === 'garage') setDrawerOpen(!drawerOpen);
+    },
+    onUiMode: () => {
+      if (gameState === 'garage') {
+        const modeBtns = Array.from(document.querySelectorAll('#mode-selector .sr-mode'));
+        if (modeBtns.length) {
+          const curIdx = Math.max(0, modeBtns.findIndex(b => b.classList.contains('active')));
+          modeBtns[(curIdx + 1) % modeBtns.length].click();
+        }
+      }
+    },
+    onVirtualModeChange: () => syncMobileControls(),
+    onModalToggle: open => {
+      controllerModalOpen = !!open;
+      syncMobileControls();
+    },
+    onConnectionChange: info => {
+      const cls = info.connected ? 'connected' : (info.virtualMode !== 'off' ? 'virtual' : '');
+      const hasBoth = info.connected && info.virtualMode !== 'off';
+      const srText = hasBoth ? `${info.name} + Stick` : (info.connected ? info.name : (info.virtualMode !== 'off' ? 'Virtual Stick' : 'Joystick'));
+      const hudText = hasBoth ? `${info.name} + Stick` : (info.connected ? `Controller: ${info.name}` : (info.virtualMode !== 'off' ? 'Joystick: Virtual' : 'Joystick / Controller'));
+      if (srCtrlDot) srCtrlDot.className = 'ctrl-dot' + (cls ? ' ' + cls : '');
+      if (srCtrlLbl) srCtrlLbl.textContent = srText;
+      if (hudCtrlDot) hudCtrlDot.className = 'ctrl-dot' + (cls ? ' ' + cls : '');
+      if (hudCtrlLbl) hudCtrlLbl.textContent = hudText;
+      if (info.eventText) {
+        showOvertakeToast(
+          { name: info.eventText.toUpperCase(), color: info.connected ? '#4ade80' : '#f59e0b' },
+          0,
+          [info.connected ? 'Ready to drive · Open Joystick menu to remap' : 'Switched back to keyboard / touch']
+        );
+      }
+    }
+  });
+
+  if (btnSrController) btnSrController.addEventListener('click', () => controller.openModal());
+  if (btnHudController) btnHudController.addEventListener('click', () => controller.openModal());
+  if (btnPauseController) btnPauseController.addEventListener('click', () => controller.openModal());
 
   window.addEventListener('keydown', e => {
+    if (controller.isModalOpen()) {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        controller.handleEscape();
+      }
+      return;
+    }
+
     const activeTag = document.activeElement ? document.activeElement.tagName : '';
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
       if (e.code === 'Escape') {
@@ -811,6 +963,7 @@ import { createShowroom } from './showroom.js';
     }
 
     keys[e.code] = true;
+    audio.ensureAudio(true);
     if (gameState === 'garage') {
       if (e.code === 'ArrowLeft') {
         e.preventDefault();
@@ -855,7 +1008,7 @@ import { createShowroom } from './showroom.js';
     if (!el) return;
     const set = (v, e) => {
       e.preventDefault();
-      if (v) audio.ensureAudio();
+      if (v) audio.ensureAudio(true);
       keys[code] = v;
     };
     el.addEventListener('pointerdown', e => set(true, e));
@@ -871,13 +1024,13 @@ import { createShowroom } from './showroom.js';
   bindTouchHold('btn-nos', 'ShiftLeft');
   document.getElementById('btn-mc-shift-up')?.addEventListener('pointerdown', e => {
     e.preventDefault();
-    audio.ensureAudio();
+    audio.ensureAudio(true);
     setTransmissionMode('MT');
     manualShift(1);
   });
   document.getElementById('btn-mc-shift-down')?.addEventListener('pointerdown', e => {
     e.preventDefault();
-    audio.ensureAudio();
+    audio.ensureAudio(true);
     setTransmissionMode('MT');
     manualShift(-1);
   });
@@ -1132,8 +1285,13 @@ import { createShowroom } from './showroom.js';
       fpsT = 0;
     }
 
+    const ctrl = controller.update(dt, gameState);
+
     const specs = getSpecs();
     if (gameState === 'garage') {
+      if (!controllerModalOpen && Math.abs(ctrl.lookX) > 0.05) {
+        showroom.spinTurntable(ctrl.lookX * dt * 2.4);
+      }
       audio.updateEngineAudio(900, specs.redline, 0, false, false, specs.base.soundProfile, specs.aspiration, 0);
       showroom.update(dt, elapsed);
       const W = window.innerWidth, H = window.innerHeight;
@@ -1147,22 +1305,40 @@ import { createShowroom } from './showroom.js';
     let warnLeft = false, warnRight = false;
     let throttle = 0, brake = 0, wantNos = false;
 
-    if (gameState === 'playing') {
-      throttle = (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0;
-      brake = (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0;
-      const steerIn = ((keys['KeyA'] || keys['ArrowLeft']) ? -1 : 0) + ((keys['KeyD'] || keys['ArrowRight']) ? 1 : 0);
-      const handbrake = !!keys['Space'];
-      wantNos = Boolean((keys['ShiftLeft'] || keys['ShiftRight']) && throttle && phys.nos > 1);
+    if (gameState === 'playing' && !controllerModalOpen) {
+      const kbThrottle = (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0;
+      const kbBrake = (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0;
+      const kbSteer = ((keys['KeyA'] || keys['ArrowLeft']) ? -1 : 0) + ((keys['KeyD'] || keys['ArrowRight']) ? 1 : 0);
+      const kbHandbrake = !!keys['Space'];
+      const kbNos = Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
+
+      throttle = Math.max(kbThrottle, ctrl.throttle);
+      brake = Math.max(kbBrake, ctrl.brake);
+      const steerIn = Math.max(-1, Math.min(1, kbSteer + ctrl.steer));
+      const handbrake = kbHandbrake || ctrl.handbrake;
+      wantNos = Boolean((kbNos || ctrl.nos) && throttle > 0.05 && phys.nos > 1);
+
+      if (CAM_MODES[camModeIdx] === 'Orbit' && (Math.abs(ctrl.lookX) > 0.02 || Math.abs(ctrl.lookY) > 0.02)) {
+        orbitYaw -= ctrl.lookX * dt * 2.2;
+        orbitPitch = Math.max(0.08, Math.min(0.85, orbitPitch + ctrl.lookY * dt * 1.4));
+      }
 
       // Detect throttle lift off under turbo boost -> trigger Blow-Off Valve (BOV)
-      if (phys.prevThrottle > 0.5 && throttle === 0 && specs.aspiration.includes('TURBO') && phys.boostBar > 0.3) {
+      if (phys.prevThrottle > 0.5 && throttle < 0.08 && specs.aspiration.includes('TURBO') && phys.boostBar > 0.3) {
         audio.triggerTurboBOV(phys.boostBar);
       }
       phys.prevThrottle = throttle;
 
       phys.nosActive = wantNos;
-      if (wantNos) phys.nos = Math.max(0, phys.nos - 24 * dt);
-      else phys.nos = Math.min(specs.nosCap, phys.nos + 9 * dt);
+      if (wantNos) {
+        phys.nos = Math.max(0, phys.nos - 24 * dt);
+        if (now - lastNosRumbleAt > 110) {
+          lastNosRumbleAt = now;
+          controller.rumble(0.18, 0.32, 95);
+        }
+      } else {
+        phys.nos = Math.min(specs.nosCap, phys.nos + 9 * dt);
+      }
 
       if (phys.shiftCutTimer > 0) {
         phys.shiftCutTimer = Math.max(0, phys.shiftCutTimer - dt);
@@ -1205,10 +1381,10 @@ import { createShowroom } from './showroom.js';
         hitRevLimiter = true;
         phys.rpm = specs.redline - (Math.sin(elapsed * 62) > 0 ? 160 : 0);
       } else if (effectiveThrottle > 0) {
-        const converterCeiling = (phys.gear <= 1 || brake)
-          ? specs.launchStallRpm
+        const converterCeiling = (phys.gear <= 1 || brake > 0.05)
+          ? specs.idleRpm + (specs.launchStallRpm - specs.idleRpm) * effectiveThrottle
           : (playerConfig.transmission === 'AT'
-              ? Math.max(specs.idleRpm, wheelCoupledRpm + 550)
+              ? Math.max(specs.idleRpm, wheelCoupledRpm + 550 * effectiveThrottle)
               : Math.max(specs.idleRpm, wheelCoupledRpm));
         const slipCeiling = Math.max(wheelCoupledRpm, converterCeiling);
         if (wheelCoupledRpm >= specs.redline) {
@@ -1241,7 +1417,7 @@ import { createShowroom } from './showroom.js';
         phys.boostBar = 0;
       } else if (specs.aspiration === 'SUPERCHARGED') {
         const rpmFrac = Math.max(0, (phys.rpm - specs.spoolRpm) / Math.max(1000, specs.redline - specs.spoolRpm));
-        const targetB = effectiveThrottle ? specs.maxBoostBar * Math.pow(Math.min(1, rpmFrac), 0.72) : 0;
+        const targetB = effectiveThrottle > 0 ? specs.maxBoostBar * Math.pow(Math.min(1, rpmFrac), 0.72) * effectiveThrottle : 0;
         phys.boostBar += (targetB - phys.boostBar) * Math.min(1, dt * specs.spoolRateUp);
       } else {
         const exhaustFlow = effectiveThrottle * Math.pow(Math.max(0, phys.rpm / specs.redline), 1.35);
@@ -1267,14 +1443,15 @@ import { createShowroom } from './showroom.js';
         specs.isEV
       );
       const activeThrottle = (phys.shiftCutTimer > 0 || hitRevLimiter) ? 0 : throttle;
-      phys.liveTorqueNm = Math.round(engineOut.torqueNm * (activeThrottle ? 1.0 : 0.08) * (wantNos ? 1.35 : 1.0));
+      const throttleScale = activeThrottle > 0 ? (0.08 + 0.92 * activeThrottle) : 0.08;
+      phys.liveTorqueNm = Math.round(engineOut.torqueNm * throttleScale * (wantNos ? 1.35 : 1.0));
       phys.liveHp = Math.round((phys.liveTorqueNm * Math.max(phys.rpm, specs.isEV ? 2500 : 0)) / 7127);
 
       // Wheel Drive Force from Engine Torque * Gear Ratio
       const finalDrive = 3.42;
       const wheelRadius = 0.335;
       const drivetrainEff = specs.drivetrain === 'AWD' ? 0.85 : 0.90;
-      const rawWheelForce = activeThrottle
+      const rawWheelForce = activeThrottle > 0
         ? (phys.liveTorqueNm * curGearRatio * finalDrive * drivetrainEff) / wheelRadius
         : 0;
 
@@ -1292,12 +1469,12 @@ import { createShowroom } from './showroom.js';
 
       // Wheel Braking System Physics (stops vehicle speed ONLY; does not directly suppress engine RPM)
       let brakeForce = 0;
-      if (brake) {
-        if (throttle > 0 || phys.vs > 0.6 || (playerConfig.transmission === 'MT' && phys.gear > 0)) {
-          brakeForce = specs.base.mass * specs.brakeG * 9.81;
+      if (brake > 0) {
+        if (throttle > 0.05 || phys.vs > 0.6 || (playerConfig.transmission === 'MT' && phys.gear > 0)) {
+          brakeForce = specs.base.mass * specs.brakeG * 9.81 * brake;
         } else {
           if (playerConfig.transmission === 'AT') phys.gear = 0;
-          if (phys.gear === 0) phys.vs = Math.max(-16, phys.vs - 11 * dt);
+          if (phys.gear === 0) phys.vs = Math.max(-16, phys.vs - 11 * brake * dt);
         }
       }
       if (handbrake && phys.vs > 1) {
@@ -1344,6 +1521,7 @@ import { createShowroom } from './showroom.js';
         phys.vx *= -0.25;
         phys.vs *= 0.94;
         phys.shake = 0.22;
+        controller.rumble(0.55, 0.35, 130);
       }
 
       const driftYawMult = (specs.drivetrain === 'RWD' && phys.slipRatio > 0.95) ? 1.65 : (handbrake ? 1.85 : 1.08);
@@ -1418,6 +1596,7 @@ import { createShowroom } from './showroom.js';
           phys.vx = pushSign * 7.0;
           phys.vs *= 0.48;
           phys.shake = 0.55;
+          controller.rumble(1.0, 0.75, 280);
           scoreState.combo = 1.0;
           scoreState.comboTimer = 0;
           comboBarEl.style.width = '0%';

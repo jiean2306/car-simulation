@@ -30,6 +30,7 @@ export function createAudioSystem() {
   let forcedIndGain = null;
   let engineFilter = null;
   let engineGain = null;
+  let masterComp = null;
   let analyser = null;
   let waveDataArray = null;
   let noiseBuffer = null;
@@ -41,16 +42,56 @@ export function createAudioSystem() {
   let musicTimer = null;
   let musicStep = 0;
   let currentProfileKey = '';
+  let lastIsPlaying = false;
+  let lastBtnText = '';
+  let lastBtnCls = '';
 
   const eqBars = Array.from(document.querySelectorAll('#eq-bars .eq-bar'));
   const btnPlayMusic = document.getElementById('btn-play-music');
   const btnSound = document.getElementById('btn-sound');
 
-  function ensureAudio() {
+  function syncSoundBtn() {
+    if (!btnSound) return;
+    let text, cls;
+    if (!soundEnabled) {
+      text = 'Engine: OFF';
+      cls = 'btn';
+    } else if (lastIsPlaying && (!audioCtx || audioCtx.state !== 'running')) {
+      text = 'Click for Sound';
+      cls = 'btn primary';
+    } else {
+      text = 'Engine: ON';
+      cls = 'btn active';
+    }
+    if (lastBtnText !== text) {
+      lastBtnText = text;
+      btnSound.textContent = text;
+    }
+    if (lastBtnCls !== cls) {
+      lastBtnCls = cls;
+      btnSound.className = cls;
+    }
+  }
+
+  function ensureAudio(fromGesture = false) {
+    const canActivate = fromGesture || (typeof navigator !== 'undefined' && navigator.userActivation && navigator.userActivation.hasBeenActive);
     if (!audioCtx) {
+      if (!canActivate) {
+        syncSoundBtn();
+        return;
+      }
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       audioCtx = new AC();
+      audioCtx.onstatechange = () => syncSoundBtn();
+
+      masterComp = audioCtx.createDynamicsCompressor();
+      masterComp.threshold.value = -10;
+      masterComp.knee.value = 18;
+      masterComp.ratio.value = 6;
+      masterComp.attack.value = 0.005;
+      masterComp.release.value = 0.12;
+      masterComp.connect(audioCtx.destination);
 
       osc1 = audioCtx.createOscillator();
       osc2 = audioCtx.createOscillator();
@@ -60,7 +101,7 @@ export function createAudioSystem() {
       osc3.type = 'sawtooth';
 
       const osc3Gain = audioCtx.createGain();
-      osc3Gain.gain.value = 0.35;
+      osc3Gain.gain.value = 0.38;
 
       // Forced induction oscillator (Turbo spool whistle / Supercharger whine)
       forcedIndOsc = audioCtx.createOscillator();
@@ -89,7 +130,7 @@ export function createAudioSystem() {
       forcedIndOsc.connect(forcedIndGain);
       forcedIndGain.connect(analyser);
       engineGain.connect(analyser);
-      analyser.connect(audioCtx.destination);
+      analyser.connect(masterComp);
 
       osc1.start();
       osc2.start();
@@ -104,10 +145,25 @@ export function createAudioSystem() {
 
       musicMasterGain = audioCtx.createGain();
       const volInput = document.getElementById('music-vol');
-      musicMasterGain.gain.value = (volInput ? parseFloat(volInput.value) : 0.55) * 0.25;
-      musicMasterGain.connect(audioCtx.destination);
+      musicMasterGain.gain.value = (volInput ? parseFloat(volInput.value) : 0.55) * 0.32;
+      musicMasterGain.connect(masterComp);
     }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (audioCtx && audioCtx.state === 'suspended' && canActivate) {
+      audioCtx.resume().then(() => syncSoundBtn()).catch(() => {});
+    }
+    syncSoundBtn();
+  }
+
+  // Unlock Web Audio on the very first real user gesture anywhere on the page
+  if (typeof window !== 'undefined') {
+    const unlockOnGesture = () => {
+      if (!audioCtx || audioCtx.state !== 'running') {
+        ensureAudio(true);
+      }
+    };
+    ['pointerdown', 'keydown', 'touchstart', 'click'].forEach(evt => {
+      window.addEventListener(evt, unlockOnGesture, { capture: true, passive: true });
+    });
   }
 
   /**
@@ -163,6 +219,8 @@ export function createAudioSystem() {
   }
 
   function updateEngineAudio(rpm, redline, throttle, wantNos, isPlaying, soundProfile, aspiration, boostBar) {
+    lastIsPlaying = !!isPlaying;
+    syncSoundBtn();
     if (!audioCtx || !engineGain) return;
     if (!isPlaying || !soundEnabled) {
       engineGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.08);
@@ -188,21 +246,22 @@ export function createAudioSystem() {
     osc2.frequency.setTargetAtTime(baseFreq * prof.h2, audioCtx.currentTime, 0.03);
     osc3.frequency.setTargetAtTime(baseFreq * prof.h3, audioCtx.currentTime, 0.03);
 
-    const cutoff = (prof.filterBase + rpmNorm * prof.filterSpan + (throttle ? 340 : 0)) * vtecBoost;
+    const thr = Math.max(0, Math.min(1, Number(throttle) || 0));
+    const cutoff = (prof.filterBase + rpmNorm * prof.filterSpan + thr * 420) * vtecBoost;
     engineFilter.frequency.setTargetAtTime(Math.min(5500, cutoff), audioCtx.currentTime, 0.035);
 
-    const targetGain = (0.036 + (throttle ? 0.056 : 0.012) + rpmNorm * 0.025) * prof.gainMult;
+    const targetGain = (0.085 + 0.025 + thr * 0.105 + rpmNorm * 0.055) * prof.gainMult;
     engineGain.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.04);
 
     // Forced Induction Whine: Supercharger whine or Turbocharger spool whistle
     if (aspiration === 'SUPERCHARGED') {
       forcedIndOsc.type = 'triangle';
       forcedIndOsc.frequency.setTargetAtTime(750 + rpmNorm * 2650, audioCtx.currentTime, 0.03);
-      forcedIndGain.gain.setTargetAtTime((0.008 + boostBar * 0.024) * (throttle ? 1.0 : 0.25), audioCtx.currentTime, 0.04);
+      forcedIndGain.gain.setTargetAtTime((0.014 + boostBar * 0.036) * (0.25 + 0.75 * thr), audioCtx.currentTime, 0.04);
     } else if (aspiration === 'TURBO' || aspiration === 'TWIN-TURBO') {
       forcedIndOsc.type = 'sine';
       forcedIndOsc.frequency.setTargetAtTime(1600 + boostBar * 1850, audioCtx.currentTime, 0.04);
-      forcedIndGain.gain.setTargetAtTime(Math.max(0, boostBar * 0.016), audioCtx.currentTime, 0.05);
+      forcedIndGain.gain.setTargetAtTime(Math.max(0, boostBar * 0.026), audioCtx.currentTime, 0.05);
     } else {
       forcedIndGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.05);
     }
@@ -285,7 +344,7 @@ export function createAudioSystem() {
 
   function startMusicLoop() {
     stopMusicLoop();
-    ensureAudio();
+    ensureAudio(true);
     const tr = TRACKS[trackIdx];
     const trackEl = document.getElementById('stereo-track');
     if (trackEl) trackEl.textContent = tr.name;
@@ -341,10 +400,14 @@ export function createAudioSystem() {
   });
 
   if (btnSound) btnSound.addEventListener('click', () => {
-    ensureAudio();
+    const wasLocked = !audioCtx || audioCtx.state !== 'running';
+    ensureAudio(true);
+    if (wasLocked && soundEnabled) {
+      syncSoundBtn();
+      return;
+    }
     soundEnabled = !soundEnabled;
-    btnSound.textContent = soundEnabled ? 'Engine: ON' : 'Engine: OFF';
-    btnSound.classList.toggle('active', soundEnabled);
+    syncSoundBtn();
   });
 
   function playChime(freq, dur, type = 'triangle', vol = 0.14) {
@@ -356,7 +419,7 @@ export function createAudioSystem() {
     g.gain.setValueAtTime(vol, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     o.connect(g);
-    g.connect(audioCtx.destination);
+    g.connect(masterComp || audioCtx.destination);
     o.start(now);
     o.stop(now + dur);
   }
@@ -370,6 +433,7 @@ export function createAudioSystem() {
 
   return {
     ensureAudio,
+    isUnlocked: () => !!(audioCtx && audioCtx.state === 'running'),
     playChime,
     playFanfare,
     triggerTurboBOV,

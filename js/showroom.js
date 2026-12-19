@@ -233,6 +233,12 @@ export function createShowroom(assets, vehicles) {
     activePointerId = null;
   }
 
+  function spinTurntable(deltaRad) {
+    if (!pool[1] || !deltaRad) return;
+    pool[1].holder.rotation.y += deltaRad;
+    userSpinHold = 2.5;
+  }
+
   function resize() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -246,6 +252,7 @@ export function createShowroom(assets, vehicles) {
     getIndex: () => index,
     refreshCurrent,
     update,
+    spinTurntable,
     resize,
     setDrawerOpen: v => { drawerOpen = v; },
     onPointerDown,

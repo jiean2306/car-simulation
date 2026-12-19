@@ -1356,7 +1356,7 @@ export function createVehicleManager(scene, assets) {
     playerChassis.rotation.z = phys.roll;
 
     if (playerBrakeLightMat) {
-      playerBrakeLightMat.emissiveIntensity = brake ? 4.8 : 1.5;
+      playerBrakeLightMat.emissiveIntensity = brake > 0.05 ? 4.8 : 1.5;
     }
 
     playerNosFlames.forEach(fl => {
