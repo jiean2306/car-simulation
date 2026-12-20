@@ -7,7 +7,7 @@
 //   Right steer (+steerIn) -> clockwise yaw -> negative yawRate.
 // ============================================================================
 
-import { sampleTrackPoint, projectOntoTrack, wrapCircuitDelta } from './tracks.js';
+import { sampleTrackPoint, projectOntoTrack, getTrackWallOffsets, wrapCircuitDelta } from './tracks.js';
 
 const GRAVITY = 9.81;
 const AIR_DENSITY = 1.225;
@@ -347,6 +347,9 @@ export function createPhysicsState(specs, track, spawnS = 0, latOffset = 0) {
       trap400mKmh: null
     },
 
+    // Optional measured 3D structural bounds from vehicles.js (falls back to nominal catalog bounds)
+    collisionBox: null,
+
     // Reusable projection scratch
     _proj: {},
 
@@ -558,6 +561,266 @@ function sampleTorqueInternal(rpm, redline, peakTorqueNm, aspiration, maxBoostBa
   }
   if (rpm > redline) torqueFactor *= Math.max(0.08, 1.0 - ((rpm - redline) / 250));
   return peakTorqueNm * clamp(torqueFactor, 0.32, 1.05);
+}
+
+/**
+ * Returns conservative outer collision half-extents for a car:
+ * merges catalog nominal bounds with measured 3D structural GLB bounds (+0.04m safety margin).
+ */
+export function getCarCollisionBox(specs, phys = null) {
+  const carDef = (specs && specs.base) || {};
+  const nomHalfW = Math.max((carDef.width || 1.94) * 0.54, 0.84);
+  const nomHalfL = (carDef.length || 4.55) * 0.5 + 0.08;
+  const measured = phys && phys.collisionBox;
+  if (!measured) {
+    return { halfW: nomHalfW, halfLFront: nomHalfL, halfLRear: nomHalfL };
+  }
+  return {
+    halfW: Math.max(nomHalfW, (measured.halfW || 0) + 0.04),
+    halfLFront: Math.max(nomHalfL, (measured.halfLFront || 0) + 0.04),
+    halfLRear: Math.max(nomHalfL, (measured.halfLRear || 0) + 0.04)
+  };
+}
+
+/**
+ * Returns the 6 OBB perimeter test points (4 corners + 2 side midpoints) in local & world XZ.
+ * Local +X = right, local -Z = front, local +Z = rear.
+ */
+export function getCarPerimeterPoints(x, z, yaw, box) {
+  const hw = box.halfW;
+  const hlf = box.halfLFront;
+  const hlr = box.halfLRear;
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  const locals = [
+    [-hw, -hlf],
+    [ hw, -hlf],
+    [-hw,  hlr],
+    [ hw,  hlr],
+    [-hw,    0],
+    [ hw,    0]
+  ];
+  const pts = new Array(6);
+  for (let i = 0; i < 6; i++) {
+    const lx = locals[i][0];
+    const lz = locals[i][1];
+    pts[i] = {
+      lx,
+      lz,
+      wx: x + lx * cosY + lz * sinY,
+      wz: z - lx * sinY + lz * cosY
+    };
+  }
+  return pts;
+}
+
+function updatePerWheelSurfacesFromProj(phys, proj, track) {
+  const sinY2 = Math.sin(phys.yaw);
+  const cosY2 = Math.cos(phys.yaw);
+  const sLen = track.samples.length;
+  const gzSampleIdx = (track.isClosed && sLen > 0)
+    ? (((Math.floor(proj.s / (track.ds || 4)) % sLen) + sLen) % sLen)
+    : -1;
+  const gz = gzSampleIdx >= 0 ? (track.samples[gzSampleIdx]?.gravelZone || 0) : 0;
+  for (let i = 0; i < 4; i++) {
+    const w = phys.wheels[i];
+    w.worldX = phys.x + w.lx * cosY2 + w.lz * sinY2;
+    w.worldZ = phys.z - w.lx * sinY2 + w.lz * cosY2;
+    w.worldY = phys.y;
+
+    const wLat = proj.latOffset + ((w.worldX - phys.x) * proj.rx + (w.worldZ - phys.z) * proj.rz);
+    const absWL = Math.abs(wLat);
+    if (absWL <= proj.halfWidth) {
+      w.surface = 'asphalt';
+    } else if (track.type === 'highway') {
+      w.surface = 'curb';
+    } else if ((wLat < 0 ? proj.curbL : proj.curbR) && absWL <= proj.halfWidth + 1.70) {
+      w.surface = 'curb';
+    } else {
+      const inGravel = (gz === 3) || (gz === 1 && wLat < 0) || (gz === 2 && wLat > 0);
+      w.surface = (inGravel && absWL > proj.halfWidth + 3.2) ? 'gravel' : 'grass';
+    }
+  }
+}
+
+/**
+ * 6-point OBB curved-track wall collision resolver with anti-sticking rigid-body impulse,
+ * strictly dissipative Coulomb wall friction, residual inward velocity clamp, and
+ * powered low-speed nose/tail un-wedge assist.
+ */
+export function resolveTrackWallCollision(phys, specs, track, options = {}) {
+  const applyImpulse = options.applyImpulse !== false;
+  const throttle = clamp(options.throttle || 0, 0, 1);
+  const steerIn = clamp(options.steerIn || 0, -1, 1);
+  const dt = typeof options.dt === 'number' && options.dt > 0 ? options.dt : FIXED_DT;
+  const dyn = (specs && specs.chassisDyn) || getCarChassisDynamics(specs && specs.base, {});
+  const mass = (specs && specs.base && specs.base.mass) || 1500;
+  const box = getCarCollisionBox(specs, phys);
+  const sArr = track.samples;
+  const sCount = sArr.length;
+  const maxS = sCount > 0 ? sArr[sCount - 1].s : 0;
+  const minS = sCount > 0 ? sArr[0].s : 0;
+
+  let anyHit = false;
+  let maxImpact = 0;
+  let baseProj = projectOntoTrack(track, phys.x, phys.z, phys.s, phys.y, phys._proj);
+
+  for (let iter = 0; iter < 3; iter++) {
+    const pts = getCarPerimeterPoints(phys.x, phys.z, phys.yaw, box);
+    const baseSmp = sampleTrackPoint(track, baseProj.s);
+
+    let leftPenMax = 0, leftNx = 0, leftNz = 0, leftWSum = 0, leftRxSum = 0, leftRzSum = 0;
+    let leftDeepRx = 0, leftDeepRz = 0;
+    let rightPenMax = 0, rightNx = 0, rightNz = 0, rightWSum = 0, rightRxSum = 0, rightRzSum = 0;
+    let rightDeepRx = 0, rightDeepRz = 0;
+
+    for (let k = 0; k < 6; k++) {
+      const p = pts[k];
+      const relX = p.wx - baseSmp.x;
+      const relZ = p.wz - baseSmp.z;
+      const along = relX * baseSmp.tx + relZ * baseSmp.tz;
+      let sk = track.isClosed
+        ? (((baseSmp.s + along) % track.totalLen) + track.totalLen) % track.totalLen
+        : clamp(baseSmp.s + along, minS, maxS);
+      let smpk = sampleTrackPoint(track, sk);
+      // 1-step tangent refinement per corner for curved-wall accuracy
+      const along2 = (p.wx - smpk.x) * smpk.tx + (p.wz - smpk.z) * smpk.tz;
+      sk = track.isClosed
+        ? (((sk + along2) % track.totalLen) + track.totalLen) % track.totalLen
+        : clamp(sk + along2, minS, maxS);
+      smpk = sampleTrackPoint(track, sk);
+
+      const latK = (p.wx - smpk.x) * smpk.rx + (p.wz - smpk.z) * smpk.rz;
+      const offsets = getTrackWallOffsets(track, smpk);
+      const rxP = p.wx - phys.x;
+      const rzP = p.wz - phys.z;
+
+      if (latK < -offsets.physLeft) {
+        const pen = -offsets.physLeft - latK;
+        leftWSum += pen;
+        leftRxSum += rxP * pen;
+        leftRzSum += rzP * pen;
+        if (pen > leftPenMax) {
+          leftPenMax = pen;
+          leftNx = smpk.rx;
+          leftNz = smpk.rz;
+          leftDeepRx = rxP;
+          leftDeepRz = rzP;
+        }
+      } else if (latK > offsets.physRight) {
+        const pen = latK - offsets.physRight;
+        rightWSum += pen;
+        rightRxSum += rxP * pen;
+        rightRzSum += rzP * pen;
+        if (pen > rightPenMax) {
+          rightPenMax = pen;
+          rightNx = -smpk.rx;
+          rightNz = -smpk.rz;
+          rightDeepRx = rxP;
+          rightDeepRz = rzP;
+        }
+      }
+    }
+
+    if (leftPenMax <= 0 && rightPenMax <= 0) break;
+    anyHit = true;
+
+    const useRight = rightPenMax >= leftPenMax;
+    const maxPen = useRight ? rightPenMax : leftPenMax;
+    const nx = useRight ? rightNx : leftNx;
+    const nz = useRight ? rightNz : leftNz;
+    const wSum = useRight ? rightWSum : leftWSum;
+    const rxc = wSum > 1e-6 ? (useRight ? rightRxSum : leftRxSum) / wSum : (useRight ? rightDeepRx : leftDeepRx);
+    const rzc = wSum > 1e-6 ? (useRight ? rightRzSum : leftRzSum) / wSum : (useRight ? rightDeepRz : leftDeepRz);
+    const deepRx = useRight ? rightDeepRx : leftDeepRx;
+    const deepRz = useRight ? rightDeepRz : leftDeepRz;
+
+    // Positional correction with tight 4mm margin (eliminates old +0.05m jitter)
+    phys.x += nx * (maxPen + 0.004);
+    phys.z += nz * (maxPen + 0.004);
+
+    if (applyImpulse && iter === 0) {
+      const vcx = phys.vx + phys.yawRate * rzc;
+      const vcz = phys.vz - phys.yawRate * rxc;
+      const vn = vcx * nx + vcz * nz;
+      if (vn < 0) {
+        const rCrossN = rzc * nx - rxc * nz;
+        const invEffMass = (1 / mass) + (rCrossN * rCrossN) / dyn.yawInertia;
+        const e = clamp((Math.abs(vn) - 1.5) / 6.0, 0, 1) * 0.22;
+        const jN = -(1 + e) * vn / invEffMass;
+
+        phys.vx += (jN / mass) * nx;
+        phys.vz += (jN / mass) * nz;
+        phys.yawRate = clamp(phys.yawRate + (jN * rCrossN) / dyn.yawInertia, -3.8, 3.8);
+
+        // Strictly dissipative Coulomb tangential friction (muWall = 0.20)
+        const tx = -nz;
+        const tz = nx;
+        const vt = vcx * tx + vcz * tz;
+        const rCrossT = rzc * tx - rxc * tz;
+        const invEffMassT = (1 / mass) + (rCrossT * rCrossT) / dyn.yawInertia;
+        const jtMax = 0.20 * jN;
+        const jt = clamp(-vt / invEffMassT, -jtMax, jtMax);
+        phys.vx += (jt / mass) * tx;
+        phys.vz += (jt / mass) * tz;
+        phys.yawRate = clamp(phys.yawRate + (jt * rCrossT) / dyn.yawInertia, -3.8, 3.8);
+
+        const impact = clamp(-vn / 14, 0.15, 1.0);
+        maxImpact = Math.max(maxImpact, impact);
+        phys.shake = Math.max(phys.shake, impact * 0.48);
+        if (phys.events) phys.events.wallHitIntensity = Math.max(phys.events.wallHitIntensity, impact);
+      }
+
+      // Residual inward normal velocity clamp so car glides parallel instead of grinding inward
+      const postVnCenter = phys.vx * nx + phys.vz * nz;
+      if (postVnCenter < 0) {
+        phys.vx -= postVnCenter * nx;
+        phys.vz -= postVnCenter * nz;
+      }
+
+      // Low-speed powered nose/tail un-wedge eligibility (strictly ZERO when throttle <= 0.1!)
+      const spdNow = Math.hypot(phys.vx, phys.vz);
+      const fX = -Math.sin(phys.yaw);
+      const fZ = -Math.cos(phys.yaw);
+      const unWedging = throttle > 0.1 && Math.abs(steerIn) > 0.1 && spdNow < 5.0 && Math.abs(fX * nx + fZ * nz) > 0.65;
+      const steerPivotDir = -steerIn * (phys.gear === -1 ? -1 : 1);
+
+      // Damp any post-impulse yawRate that keeps driving the deepest corner into the wall
+      // (preserve commanded pivot direction while actively un-wedging at low speed)
+      const deepRcrossN = deepRz * nx - deepRx * nz;
+      const deepVcx = phys.vx + phys.yawRate * deepRz;
+      const deepVcz = phys.vz - phys.yawRate * deepRx;
+      if (!(unWedging && phys.yawRate * steerPivotDir > 0) && deepVcx * nx + deepVcz * nz < 0 && deepRcrossN * phys.yawRate < 0) {
+        phys.yawRate *= 0.25;
+      }
+
+      if (unWedging) {
+        const targetYawRate = steerPivotDir * 1.15;
+        phys.yawRate = clamp(phys.yawRate + (targetYawRate - phys.yawRate) * Math.min(1, dt * 36), -1.6, 1.6);
+      }
+    }
+
+    baseProj = projectOntoTrack(track, phys.x, phys.z, baseProj.s, phys.y, phys._proj);
+  }
+
+  // Sync track state, velocities, and all 4 wheel world positions/surfaces so visuals never clip walls
+  phys.s = baseProj.s;
+  phys.latOffset = baseProj.latOffset;
+  phys.y = baseProj.y;
+  phys.slope = baseProj.slope;
+  phys.bankRad = baseProj.bankRad;
+  phys.isBridge = baseProj.isBridge;
+  phys.surfaceType = baseProj.surfaceType;
+
+  const sinY = Math.sin(phys.yaw);
+  const cosY = Math.cos(phys.yaw);
+  phys.vLong = phys.vx * (-sinY) + phys.vz * (-cosY);
+  phys.vLat = phys.vx * cosY + phys.vz * (-sinY);
+  phys.vs = phys.vLong;
+  phys.speed = Math.hypot(phys.vLong, phys.vLat);
+  updatePerWheelSurfacesFromProj(phys, baseProj, track);
+
+  return { hit: anyHit, impact: maxImpact };
 }
 
 /**
@@ -1148,60 +1411,8 @@ function stepSubstep(phys, input, specs, track, assists, dt, elapsed) {
   phys.x += phys.vx * dt;
   phys.z += phys.vz * dt;
 
-  // Project onto track & resolve surfaces / walls (height-aware for Suzuka overpass!)
-  const proj = projectOntoTrack(track, phys.x, phys.z, phys.s, phys.y, phys._proj);
-  phys.s = proj.s;
-  phys.latOffset = proj.latOffset;
-  phys.y = proj.y;
-  phys.slope = proj.slope;
-  phys.bankRad = proj.bankRad;
-  phys.isBridge = proj.isBridge;
-  phys.surfaceType = proj.surfaceType;
-
-  // Update per-wheel surface type based on wheel lateral offset
-  const sinY2 = Math.sin(phys.yaw);
-  const cosY2 = Math.cos(phys.yaw);
-  const sLen = track.samples.length;
-  const gzSampleIdx = (track.isClosed && sLen > 0)
-    ? (((Math.floor(proj.s / (track.ds || 4)) % sLen) + sLen) % sLen)
-    : -1;
-  const gz = gzSampleIdx >= 0 ? (track.samples[gzSampleIdx]?.gravelZone || 0) : 0;
-  for (let i = 0; i < 4; i++) {
-    const w = phys.wheels[i];
-    w.worldX = phys.x + w.lx * cosY2 + w.lz * sinY2;
-    w.worldZ = phys.z - w.lx * sinY2 + w.lz * cosY2;
-    w.worldY = phys.y;
-
-    const wLat = proj.latOffset + ((w.worldX - phys.x) * proj.rx + (w.worldZ - phys.z) * proj.rz);
-    const absWL = Math.abs(wLat);
-    if (absWL <= proj.halfWidth) {
-      w.surface = 'asphalt';
-    } else if (track.type === 'highway') {
-      w.surface = 'curb';
-    } else if ((wLat < 0 ? proj.curbL : proj.curbR) && absWL <= proj.halfWidth + 1.70) {
-      w.surface = 'curb';
-    } else {
-      const inGravel = (gz === 3) || (gz === 1 && wLat < 0) || (gz === 2 && wLat > 0);
-      w.surface = (inGravel && absWL > proj.halfWidth + 3.2) ? 'gravel' : 'grass';
-    }
-  }
-
-  // Outer barrier collision bounce & energy scrub
-  if (proj.wallHit) {
-    phys.x += proj.wallNx * (proj.wallPenetration + 0.05);
-    phys.z += proj.wallNz * (proj.wallPenetration + 0.05);
-    const vn = phys.vx * proj.wallNx + phys.vz * proj.wallNz;
-    if (vn < 0) {
-      phys.vx -= 1.32 * vn * proj.wallNx;
-      phys.vz -= 1.32 * vn * proj.wallNz;
-      phys.vx *= 0.84;
-      phys.vz *= 0.84;
-      phys.yawRate *= 0.5;
-      const impact = clamp(-vn / 14, 0.15, 1.0);
-      phys.shake = Math.max(phys.shake, impact * 0.48);
-      phys.events.wallHitIntensity = Math.max(phys.events.wallHitIntensity, impact);
-    }
-  }
+  // Project onto track & resolve 6-point OBB curved-wall collisions (height-aware for Suzuka overpass!)
+  resolveTrackWallCollision(phys, specs, track, { applyImpulse: true, throttle, steerIn, dt });
 
   // Aggregate slip ratio & wheel visual spins
   let worstSlip = 0;

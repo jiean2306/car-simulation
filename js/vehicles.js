@@ -989,6 +989,7 @@ export function createVehicleManager(scene, assets) {
   let zpdLightbarMeshes = [];
   let playerGlassMat = null;
   let playerBaseGlassOpacity = 0.68;
+  let playerCollisionBounds = null;
   let playerCamAnchors = {
     hood: { x: 0, y: 1.28, z: -0.95, lookY: 1.10 },
     cockpit: { x: -0.35, y: 1.12, z: -0.05, lookY: 1.01 }
@@ -1449,6 +1450,7 @@ export function createVehicleManager(scene, assets) {
     aoPlane.rotation.x = -Math.PI / 2;
     aoPlane.position.y = 0.008;
     aoPlane.userData.isRayIgnore = true;
+    aoPlane.userData.isCollisionIgnore = true;
     root.add(aoPlane);
 
     // ---- SOFT NEON UNDERGLOW SKIRT HALO (always mounted so live toggling needs zero rebuild) ----
@@ -1467,6 +1469,7 @@ export function createVehicleManager(scene, assets) {
     ugMesh.renderOrder = 2;
     ugMesh.visible = hasUg;
     ugMesh.userData.isRayIgnore = true;
+    ugMesh.userData.isCollisionIgnore = true;
     root.add(ugMesh);
 
     // ---- NITROUS & 2-STEP LAUNCH CONTROL EXHAUST FLAMES ----
@@ -1484,9 +1487,42 @@ export function createVehicleManager(scene, assets) {
       fl.position.set(ex, 0.22 + yOffset, rearZ + 0.46);
       fl.visible = false;
       fl.userData.isRayIgnore = true;
+      fl.userData.isCollisionIgnore = true;
       root.add(fl);
       flames.push(fl);
     });
+
+    // Measure tight structural 3D collision bounds in root-local frame (excludes shadows, underglow, flames)
+    root.updateMatrixWorld(true);
+    const invRootMat = root.matrixWorld.clone().invert();
+    const structBox = new THREE.Box3();
+    const tmpBox = new THREE.Box3();
+    root.traverse(n => {
+      if (!n.isMesh || !n.visible || !n.geometry) return;
+      if (n.userData && n.userData.isCollisionIgnore) return;
+      let ancestor = n.parent;
+      let skip = false;
+      while (ancestor && ancestor !== root) {
+        if (!ancestor.visible || (ancestor.userData && ancestor.userData.isCollisionIgnore)) { skip = true; break; }
+        ancestor = ancestor.parent;
+      }
+      if (skip) return;
+      if (!n.geometry.boundingBox) n.geometry.computeBoundingBox();
+      if (!n.geometry.boundingBox) return;
+      tmpBox.copy(n.geometry.boundingBox).applyMatrix4(n.matrixWorld).applyMatrix4(invRootMat);
+      structBox.union(tmpBox);
+    });
+    const baseW = carDef.width || 1.94;
+    const baseL = carDef.length || 4.55;
+    const clampVal = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const rawHalfW = !structBox.isEmpty() ? Math.max(Math.abs(structBox.min.x), Math.abs(structBox.max.x)) : baseW * 0.5;
+    const rawHalfLFront = !structBox.isEmpty() ? Math.max(0, -structBox.min.z) : baseL * 0.5;
+    const rawHalfLRear = !structBox.isEmpty() ? Math.max(0, structBox.max.z) : baseL * 0.5;
+    const collisionBounds = {
+      halfW: +clampVal(rawHalfW, baseW * 0.48, baseW * 0.78).toFixed(4),
+      halfLFront: +clampVal(rawHalfLFront, baseL * 0.46, baseL * 0.65).toFixed(4),
+      halfLRear: +clampVal(rawHalfLRear, baseL * 0.46, baseL * 0.65).toFixed(4)
+    };
 
     return {
       group: root,
@@ -1503,6 +1539,7 @@ export function createVehicleManager(scene, assets) {
       ownedGeos,
       ownedMats,
       carSize,
+      collisionBounds,
       glbKey,
       steerBox,
       yOffset,
@@ -1529,6 +1566,7 @@ export function createVehicleManager(scene, assets) {
     zpdLightbarMeshes = built.lightbarPair;
     playerGlassMat = built.glassMat || null;
     playerBaseGlassOpacity = playerGlassMat ? playerGlassMat.opacity : 0.68;
+    playerCollisionBounds = built.collisionBounds || null;
 
     // If GLB wasn't ready yet, retry once loaded
     if (built.pending) {
@@ -1833,6 +1871,7 @@ export function createVehicleManager(scene, assets) {
     setQualitySettings,
     rebuildPlayerCar,
     getPlayerCamAnchors,
+    getPlayerCollisionBounds: () => playerCollisionBounds,
     setCockpitGlassMode,
     spawnTrafficFleet,
     clearTraffic,

@@ -88,6 +88,34 @@ export const TRACK_DEFS = {
   }
 };
 
+export const HIGHWAY_WALL_OFFSET = 0.75; // visual inner face at ±(hw + 0.75) = ±9.75m on paved shoulder
+export const BRIDGE_WALL_OFFSET = 1.60;  // visual bridge inner face at ±(hw + 1.60)
+export const WALL_CHORD_MARGIN = 0.14;   // absorbs curved-wall chord sagitta + chassis roll clearance
+
+export function getTrackWallOffsets(track, smp) {
+  const hw = (smp && typeof smp.halfWidth === 'number')
+    ? smp.halfWidth
+    : ((track && track.def && track.def.halfWidth) || 8.5);
+  let visualLeft;
+  let visualRight;
+  if (track && track.type === 'highway') {
+    visualLeft = hw + HIGHWAY_WALL_OFFSET;
+    visualRight = hw + HIGHWAY_WALL_OFFSET;
+  } else if (smp && smp.isBridge) {
+    visualLeft = hw + BRIDGE_WALL_OFFSET;
+    visualRight = hw + BRIDGE_WALL_OFFSET;
+  } else {
+    visualLeft = hw + ((smp && typeof smp.runoffL === 'number') ? smp.runoffL : 10);
+    visualRight = hw + ((smp && typeof smp.runoffR === 'number') ? smp.runoffR : 10);
+  }
+  return {
+    visualLeft,
+    visualRight,
+    physLeft: Math.max(hw + 0.15, visualLeft - WALL_CHORD_MARGIN),
+    physRight: Math.max(hw + 0.15, visualRight - WALL_CHORD_MARGIN)
+  };
+}
+
 export const TRACK_LIST = ['highway', 'monza', 'suzuka', 'spa'];
 
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -1001,9 +1029,16 @@ export function projectOntoTrack(track, x, z, hintS = 0, currentY = null, out = 
   const relX = x - base.x;
   const relZ = z - base.z;
   const along = relX * base.tx + relZ * base.tz;
-  const refinedS = track.isClosed
+  const refinedS1 = track.isClosed
     ? mod(base.s + along, track.totalLen)
     : clamp(base.s + along, arr[0].s, arr[n - 1].s);
+
+  // 1-step Gauss-Newton tangent refinement for sub-millimeter perpendicular accuracy on tight curves
+  const smp1 = sampleTrackPoint(track, refinedS1);
+  const along2 = (x - smp1.x) * smp1.tx + (z - smp1.z) * smp1.tz;
+  const refinedS = track.isClosed
+    ? mod(refinedS1 + along2, track.totalLen)
+    : clamp(refinedS1 + along2, arr[0].s, arr[n - 1].s);
 
   const smp = sampleTrackPoint(track, refinedS);
   const dx = x - smp.x;
@@ -1031,12 +1066,9 @@ export function projectOntoTrack(track, x, z, hintS = 0, currentY = null, out = 
     }
   }
 
-  const maxLeft = track.type === 'highway'
-    ? hw + 0.15
-    : (smp.isBridge ? hw + 1.4 : hw + smp.runoffL);
-  const maxRight = track.type === 'highway'
-    ? hw + 0.15
-    : (smp.isBridge ? hw + 1.4 : hw + smp.runoffR);
+  const wallOffsets = getTrackWallOffsets(track, smp);
+  const maxLeft = wallOffsets.physLeft;
+  const maxRight = wallOffsets.physRight;
 
   let wallHit = false;
   let wallPenetration = 0;
@@ -1076,6 +1108,10 @@ export function projectOntoTrack(track, x, z, hintS = 0, currentY = null, out = 
   res.wallPenetration = wallPenetration;
   res.wallNx = wallNx;
   res.wallNz = wallNz;
+  res.wallVisualLeft = wallOffsets.visualLeft;
+  res.wallVisualRight = wallOffsets.visualRight;
+  res.wallPhysLeft = wallOffsets.physLeft;
+  res.wallPhysRight = wallOffsets.physRight;
   res.runoffL = smp.runoffL;
   res.runoffR = smp.runoffR;
   res.curbL = smp.curbL;

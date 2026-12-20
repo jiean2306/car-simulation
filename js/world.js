@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { TRACK_DEFS, createTrack, sampleTrackPoint } from './tracks.js';
+import { TRACK_DEFS, createTrack, sampleTrackPoint, getTrackWallOffsets } from './tracks.js';
 import { disposeObject3D } from './assets.js';
 
 // Re-export legacy constants so any consumer reading them stays safe
@@ -474,7 +474,7 @@ export function createWorldManager(scene, renderer, hemiLight, sunLight, initial
 
     const makeRail = () => {
       const geo = new THREE.BufferGeometry();
-      const pos = new Float32Array(segs * 6 * 3);
+      const pos = new Float32Array(segs * 18 * 3); // solid 3D Jersey barrier: inner + top + outer
       const pAttr = new THREE.BufferAttribute(pos, 3);
       pAttr.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('position', pAttr);
@@ -548,29 +548,73 @@ export function createWorldManager(scene, renderer, hemiLight, sunLight, initial
       r.geo.computeVertexNormals();
     });
 
-    // Guardrails (vertical strip with proper inward-facing normals)
+    // Solid 3D concrete/steel Jersey-style barrier ribbons (inner + top cap + outer face)
+    const BARRIER_THICK = 0.32;
+    const BARRIER_BOT = -0.04;
+    const BARRIER_TOP = 0.92;
     const updateRail = (rObj, sideSign) => {
-      const off = sideSign * (hw + 0.35);
       let pi = 0;
       for (let i = 0; i < segs; i++) {
         const a = tmpSamples[i], b = tmpSamples[i + 1];
+        const wA = getTrackWallOffsets(track, a);
+        const wB = getTrackWallOffsets(track, b);
+        const offA = sideSign * (sideSign < 0 ? wA.visualLeft : wA.visualRight);
+        const offB = sideSign * (sideSign < 0 ? wB.visualLeft : wB.visualRight);
+        const outOffA = offA + sideSign * BARRIER_THICK;
+        const outOffB = offB + sideSign * BARRIER_THICK;
         const eYa = edgeBank(a, sideSign), eYb = edgeBank(b, sideSign);
-        const x0 = a.x + a.rx * off, y0 = a.y + eYa + 0.25, z0 = a.z + a.rz * off;
-        const x1 = b.x + b.rx * off, y1 = b.y + eYb + 0.25, z1 = b.z + b.rz * off;
+        const y0B = a.y + eYa + BARRIER_BOT, y0T = a.y + eYa + BARRIER_TOP;
+        const y1B = b.y + eYb + BARRIER_BOT, y1T = b.y + eYb + BARRIER_TOP;
+
+        const ix0 = a.x + a.rx * offA, iz0 = a.z + a.rz * offA;
+        const ix1 = b.x + b.rx * offB, iz1 = b.z + b.rz * offB;
+        const ox0 = a.x + a.rx * outOffA, oz0 = a.z + a.rz * outOffA;
+        const ox1 = b.x + b.rx * outOffB, oz1 = b.z + b.rz * outOffB;
+
         if (sideSign < 0) {
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0; rObj.pos[pi++] = z0;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1; rObj.pos[pi++] = z1;
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0 + 0.65; rObj.pos[pi++] = z0;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1; rObj.pos[pi++] = z1;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1 + 0.65; rObj.pos[pi++] = z1;
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0 + 0.65; rObj.pos[pi++] = z0;
+          // Inner face (+R facing road)
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0B; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          // Top cap (+Y)
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = oz1;
+          // Outer face (-R)
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0B; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = oz1;
         } else {
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0; rObj.pos[pi++] = z0;
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0 + 0.65; rObj.pos[pi++] = z0;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1; rObj.pos[pi++] = z1;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1; rObj.pos[pi++] = z1;
-          rObj.pos[pi++] = x0; rObj.pos[pi++] = y0 + 0.65; rObj.pos[pi++] = z0;
-          rObj.pos[pi++] = x1; rObj.pos[pi++] = y1 + 0.65; rObj.pos[pi++] = z1;
+          // Inner face (-R facing road)
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0B; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = iz1;
+          // Top cap (+Y)
+          rObj.pos[pi++] = ix0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = iz0;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = iz1;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ix1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = iz1;
+          // Outer face (+R)
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0B; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1B; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ox1; rObj.pos[pi++] = y1T; rObj.pos[pi++] = oz1;
+          rObj.pos[pi++] = ox0; rObj.pos[pi++] = y0T; rObj.pos[pi++] = oz0;
         }
       }
       rObj.pAttr.needsUpdate = true;
@@ -587,13 +631,13 @@ export function createWorldManager(scene, renderer, hemiLight, sunLight, initial
       const ps = basePoleS + Math.floor(i / 2) * 48;
       const smp = sampleTrackPoint(track, ps);
       const yaw = Math.atan2(-smp.tx, -smp.tz);
-      dummy.position.set(smp.x + smp.rx * side * (hw + 1.25), smp.y + 3.1, smp.z + smp.rz * side * (hw + 1.25));
+      dummy.position.set(smp.x + smp.rx * side * (hw + 1.65), smp.y + 3.1, smp.z + smp.rz * side * (hw + 1.65));
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       hwState.poleInst.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(smp.x + smp.rx * side * (hw + 0.45), smp.y + 6.15, smp.z + smp.rz * side * (hw + 0.45));
+      dummy.position.set(smp.x + smp.rx * side * (hw + 0.85), smp.y + 6.15, smp.z + smp.rz * side * (hw + 0.85));
       dummy.updateMatrix();
       hwState.armInst.setMatrixAt(i, dummy.matrix);
     }
@@ -707,9 +751,9 @@ export function createWorldManager(scene, renderer, hemiLight, sunLight, initial
     makeConditionalRibbon(-1, a => -a.halfWidth, a => -a.halfWidth - 1.70, matCurb, (a, b) => a.curbL && b.curbL, 0.032, true);
     makeConditionalRibbon(1, a => a.halfWidth, a => a.halfWidth + 1.70, matCurb, (a, b) => a.curbR && b.curbR, 0.032, true);
 
-    // Outer FIA barriers
-    worldGroup.add(new THREE.Mesh(buildWallRibbonGeo(samples, a => -(a.isBridge ? a.halfWidth + 1.6 : a.halfWidth + a.runoffL), 1.15, true, 0.35), matRail));
-    worldGroup.add(new THREE.Mesh(buildWallRibbonGeo(samples, a => (a.isBridge ? a.halfWidth + 1.6 : a.halfWidth + a.runoffR), 1.15, true, 0.35), matRail));
+    // Outer FIA barriers (single source of truth via getTrackWallOffsets)
+    worldGroup.add(new THREE.Mesh(buildWallRibbonGeo(samples, a => -getTrackWallOffsets(track, a).visualLeft, 1.15, true, 0.35), matRail));
+    worldGroup.add(new THREE.Mesh(buildWallRibbonGeo(samples, a => getTrackWallOffsets(track, a).visualRight, 1.15, true, 0.35), matRail));
 
     // Suzuka Overpass Bridge solid box-girder deck (underside + side fascias + deck shoulders) & height-fitted support piers
     const bridgeTris = [];

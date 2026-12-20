@@ -1,8 +1,8 @@
 import * as THREE from '../vendor/three.module.js';
 import { loadAllAssets } from './assets.js';
 import { BRANDS, CAR_CATALOG, CAR_CATEGORIES, PI_CLASSES, computePerformanceIndex } from './carCatalog.js';
-import { TRACK_DEFS, sampleTrackPoint, wrapCircuitDelta, getHighwayAheadSamples, getCircuitMinimapPoints } from './tracks.js';
-import { createPhysicsState, stepVehiclePhysics, shiftGear, setNeutralGear, resetPhysicsOnTrack, getTargetLaunchRpm, DRIVING_PRESETS } from './physics.js';
+import { TRACK_DEFS, sampleTrackPoint, wrapCircuitDelta, getHighwayAheadSamples, getCircuitMinimapPoints, getTrackWallOffsets } from './tracks.js';
+import { createPhysicsState, stepVehiclePhysics, shiftGear, setNeutralGear, resetPhysicsOnTrack, getTargetLaunchRpm, DRIVING_PRESETS, resolveTrackWallCollision, getCarCollisionBox, getCarPerimeterPoints } from './physics.js';
 import { DISTRICTS, createWorldManager } from './world.js';
 import { playerConfig, computeVehicleSpecs, createVehicleManager } from './vehicles.js';
 import { createAudioSystem } from './audio.js';
@@ -144,6 +144,15 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
       document.documentElement.style.setProperty('--ot-feed-top', `${otTop}px`);
     }
     layoutMirrors();
+    if (typeof ResizeObserver !== 'undefined') {
+      const hudResizeObs = new ResizeObserver(() => {
+        if (gameState === 'playing') layoutMirrors();
+      });
+      const lCol = document.querySelector('.hud-left-col');
+      const rCol = document.querySelector('.hud-right-col');
+      if (lCol) hudResizeObs.observe(lCol);
+      if (rCol) hudResizeObs.observe(rCol);
+    }
 
     // Load core 3D assets (only 1 GLB on boot!)
     const loadBarEl = document.getElementById('load-bar-fill');
@@ -1032,6 +1041,9 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
           vehicles.rebuildPlayerCar();
           playerCarDirty = false;
         }
+        if (vehicles.getPlayerCollisionBounds) {
+          phys.collisionBox = vehicles.getPlayerCollisionBounds();
+        }
         if (activeTrack.type === 'highway' && vehicles.trafficAgents.length === 0 && trafficDensity !== 'off') {
           vehicles.spawnTrafficFleet(trafficDensity, phys.s, activeTrack);
         }
@@ -1619,6 +1631,41 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
 
     let elapsed = 0, fpsF = 0, fpsT = 0, lastFrameMs = 0, hudCanvasAcc = 0;
 
+    function measurePlayerActualBounds() {
+      const box = new THREE.Box3();
+      const root = vehicles.playerChassis;
+      if (!root) return null;
+      root.updateMatrixWorld(true);
+      const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+      const mat = new THREE.Matrix4();
+      const tmp = new THREE.Box3();
+      let hasAny = false;
+      root.traverse(n => {
+        if (!n.isMesh || !n.visible || !n.geometry) return;
+        let p = n;
+        while (p && p !== root) {
+          if (p.userData && p.userData.isCollisionIgnore) return;
+          if (!p.visible) return;
+          p = p.parent;
+        }
+        if (n.userData && n.userData.isCollisionIgnore) return;
+        if (!n.geometry.boundingBox) n.geometry.computeBoundingBox();
+        if (!n.geometry.boundingBox) return;
+        mat.multiplyMatrices(inv, n.matrixWorld);
+        tmp.copy(n.geometry.boundingBox).applyMatrix4(mat);
+        if (!hasAny) { box.copy(tmp); hasAny = true; }
+        else box.union(tmp);
+      });
+      if (!hasAny) return null;
+      return {
+        halfW: +Math.max(Math.abs(box.min.x), Math.abs(box.max.x)).toFixed(3),
+        halfLFront: +Math.max(0, -box.min.z).toFixed(3),
+        halfLRear: +Math.max(0, box.max.z).toFixed(3),
+        min: [+box.min.x.toFixed(3), +box.min.y.toFixed(3), +box.min.z.toFixed(3)],
+        max: [+box.max.x.toFixed(3), +box.max.y.toFixed(3), +box.max.z.toFixed(3)]
+      };
+    }
+
     // Debug/perf inspection hook for verification
     window.__gameDebug = {
       getState: () => ({
@@ -1635,6 +1682,87 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
         memory: { ...renderer.info.memory },
         drawCalls: renderer.info.render.calls
       }),
+      getCollisionDebug: () => {
+        const specs = getSpecs();
+        const box = getCarCollisionBox(specs, phys);
+        const pts = getCarPerimeterPoints(phys.x, phys.z, phys.yaw, box);
+        const pSmp = sampleTrackPoint(activeTrack, phys.s);
+        let maxVisualPen = 0;
+        const perim = pts.map(pt => {
+          const along = (pt.wx - pSmp.x) * pSmp.tx + (pt.wz - pSmp.z) * pSmp.tz;
+          const smpK = sampleTrackPoint(activeTrack, phys.s + along);
+          const lat = (pt.wx - smpK.x) * smpK.rx + (pt.wz - smpK.z) * smpK.rz;
+          const wo = getTrackWallOffsets(activeTrack, smpK);
+          const penL = -lat - wo.visualLeft;
+          const penR = lat - wo.visualRight;
+          if (penL > maxVisualPen) maxVisualPen = penL;
+          if (penR > maxVisualPen) maxVisualPen = penR;
+          return {
+            lx: +pt.lx.toFixed(3), lz: +pt.lz.toFixed(3),
+            lat: +lat.toFixed(3),
+            wallVisualLeft: +wo.visualLeft.toFixed(3),
+            wallVisualRight: +wo.visualRight.toFixed(3),
+            wallPhysLeft: +wo.physLeft.toFixed(3),
+            wallPhysRight: +wo.physRight.toFixed(3)
+          };
+        });
+        return {
+          x: +phys.x.toFixed(3), z: +phys.z.toFixed(3), yaw: +phys.yaw.toFixed(4),
+          latOffset: +phys.latOffset.toFixed(3), speedKmh: +(phys.speed * 3.6).toFixed(2),
+          collisionBox: box,
+          maxVisualPen: +maxVisualPen.toFixed(4),
+          perimeter: perim
+        };
+      },
+      getCarActualBounds: measurePlayerActualBounds,
+      setCar: async (carId) => {
+        const idx = CAR_CATALOG.findIndex(c => c.id === carId);
+        if (idx < 0) return false;
+        showroomRoster = CAR_CATALOG;
+        showroomIndex = idx;
+        applyCarDefSelection(CAR_CATALOG[idx]);
+        invalidateSpecs();
+        playerCarDirty = true;
+        showroom.setRoster(showroomRoster, showroomIndex);
+        updateGarageStatsAndDynoUI();
+        if (gameState !== 'garage') {
+          vehicles.rebuildPlayerCar();
+          playerCarDirty = false;
+        }
+        // Wait briefly for async GLB load to settle
+        const key = CAR_CATALOG[idx].glbKey;
+        for (let i = 0; i < 60; i++) {
+          if (assets.getCachedModelKeys().includes(key)) break;
+          await new Promise(r => setTimeout(r, 80));
+        }
+        if (gameState !== 'garage') {
+          vehicles.rebuildPlayerCar();
+          playerCarDirty = false;
+        }
+        if (vehicles.getPlayerCollisionBounds) {
+          phys.collisionBox = vehicles.getPlayerCollisionBounds();
+        }
+        return true;
+      },
+      teleport: (s, lat = 0, yawOffset = 0, speedMs = 0) => {
+        const specs = getSpecs();
+        resetPhysicsOnTrack(phys, specs, activeTrack, s, lat);
+        phys.yaw += yawOffset;
+        const fwdX = -Math.sin(phys.yaw), fwdZ = -Math.cos(phys.yaw);
+        phys.vx = fwdX * speedMs;
+        phys.vz = fwdZ * speedMs;
+        phys.vLong = speedMs;
+        phys.vLat = 0;
+        phys.vs = speedMs * Math.cos(yawOffset);
+        phys.speed = Math.abs(speedMs);
+        phys.yawRate = 0;
+        if (speedMs > 1 && phys.gear <= 0) phys.gear = 2;
+        if (vehicles.getPlayerCollisionBounds) phys.collisionBox = vehicles.getPlayerCollisionBounds();
+        world.updateWorld(phys.s);
+        snapChaseCamera();
+        mirrorsNeedFullRefresh = true;
+        return { s: phys.s, lat: phys.latOffset, yaw: phys.yaw, speedKmh: +(phys.speed * 3.6).toFixed(1) };
+      },
       switchTrack,
       setGameState,
       applyQualityPreset
@@ -1696,6 +1824,12 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
         _input.nos = kbNos || ctrl.nos;
         _input.transmission = playerConfig.transmission;
 
+        if (vehicles.getPlayerCollisionBounds) {
+          const latestBounds = vehicles.getPlayerCollisionBounds();
+          if (latestBounds && latestBounds !== phys.collisionBox) {
+            phys.collisionBox = latestBounds;
+          }
+        }
         const prevS = phys.s;
         const events = stepVehiclePhysics(phys, _input, specs, activeTrack, assists, dt, elapsed);
 
@@ -1793,11 +1927,37 @@ const QUALITY_ORDER = ['eco', 'balanced', 'high'];
 
             const absDz = Math.abs(curRel);
             const absDx = Math.abs(phys.latOffset - a.laneX);
-            if (absDz < a.halfL + 2.15 && absDx < a.halfW + 0.90) {
-              const pushSign = phys.latOffset >= a.laneX ? 1 : -1;
-              phys.x += smp.rx * pushSign * (a.halfW + 1.05 - absDx);
-              phys.z += smp.rz * pushSign * (a.halfW + 1.05 - absDx);
+            const pBox = getCarCollisionBox(specs, phys);
+            const trackYaw = Math.atan2(-smp.tx, -smp.tz);
+            const relAng = phys.yaw - trackYaw;
+            const cRel = Math.abs(Math.cos(relAng)), sRel = Math.abs(Math.sin(relAng));
+            const pHalfL = Math.max(pBox.halfLFront, pBox.halfLRear);
+            const pHalfW = pBox.halfW * cRel + pHalfL * sRel;
+            const pHalfS = pBox.halfW * sRel + pHalfL * cRel;
+            const penX = (a.halfW + pHalfW) - absDx;
+            const penS = (a.halfL + pHalfS) - absDz;
+            if (penX > 0 && penS > 0) {
+              const wo = getTrackWallOffsets(activeTrack, smp);
+              if (penS < penX) {
+                const sSign = phys.s >= a.s ? 1 : -1;
+                phys.x += smp.tx * sSign * (penS + 0.08);
+                phys.z += smp.tz * sSign * (penS + 0.08);
+              } else {
+                const pushSign = phys.latOffset >= a.laneX ? 1 : -1;
+                const targetLat = phys.latOffset + pushSign * (penX + 0.08);
+                const wallLimit = pushSign > 0 ? wo.physRight : wo.physLeft;
+                if (Math.abs(targetLat) + pHalfW > wallLimit) {
+                  // Never pinch player into the outer wall: resolve longitudinally instead!
+                  const sSign = phys.s >= a.s ? 1 : -1;
+                  phys.x += smp.tx * sSign * (penS + 0.12);
+                  phys.z += smp.tz * sSign * (penS + 0.12);
+                } else {
+                  phys.x += smp.rx * pushSign * (penX + 0.08);
+                  phys.z += smp.rz * pushSign * (penX + 0.08);
+                }
+              }
               phys.vx *= 0.52; phys.vz *= 0.52;
+              resolveTrackWallCollision(phys, specs, activeTrack, { applyImpulse: false });
               phys.shake = 0.55;
               controller.rumble(1.0, 0.75, 260);
               scoreState.combo = 1.0; scoreState.comboTimer = 0; comboBarEl.style.width = '0%';
